@@ -35,9 +35,9 @@ Among adults with no prior diagnosis of hypertension in NHANES 2017–2023, how 
 | Field | Summary |
 |---|---|
 | **Question** | Can an explainable gradient boosting model (`XGBoost` + `SHAP`) predict hypertension and quantify the relative contributions of nutritional vs. demographic covariates? |
-| **Data** | NHANES adult participants with dietary and demographic covariates; hypertension defined as BP ≥130/80 mmHg. |
+| **Data** | NHANES (Jan 2017-Mar 2020, N = 9,650) adult participants with dietary and demographic covariates; hypertension defined as BP ≥130/80 mmHg. |
 | **Method** | `XGBoost` binary classification paired with Shapley Additive Explanations (`SHAP`) values. |
-| **Validation** | Internal train/test evaluation within NHANES; no out-of-time validation across post-2020 cycles. |
+| **Validation** | Internal train/test evaluation within NHANES; no out-of-time validation across post-2020 cycles. Random 80:20 split (7,720 train / 1,930 test). |
 | **Result** | Nutritional covariates (sodium, caffeine, potassium, alcohol, calories) contributed 37% and demographic covariates contributed 63% to overall model predictions. |
 | **Left open** | Predicted *overall* hypertension (mixing already-diagnosed and undiagnosed patients) rather than isolating *undiagnosed* cases, omitted routine metabolic lab biomarkers, and did not test temporal generalization across post-2020 cycles. |
 
@@ -47,7 +47,7 @@ Among adults with no prior diagnosis of hypertension in NHANES 2017–2023, how 
 
 | Field | Summary |
 |---|---|
-| **Question** | Can demographic and health covariates accurately model the prevalence of undiagnosed hypertension among US adults unaware of their condition? |
+| **Question** | Can NHANES-fitted models estimate state-level hypertension and undiagnosed hypertension prevalence from BRFSS survey data? |
 | **Data** | NHANES 2011–2014 adult participants reporting no prior diagnosis of hypertension. |
 | **Method** | Stratified multivariable logistic regression models. |
 | **Validation** | Model-based post-stratification and external survey benchmarking; no non-linear ML models or temporal evaluation on recent cycles. |
