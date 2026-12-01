@@ -1,4 +1,4 @@
-# Discordance Between Self-Reported Gallstone Diagnosis and Gallbladder Surgery: Analysis of NHANES 2017-2023
+# Screening for Undiagnosed Hypertension Using Explainable Machine Learning on NHANES 2017–2023
 ## Team: 
 - Nicole Tesla Kreimer
 - Erna Jiraskova
@@ -12,75 +12,73 @@
 | Population | N |
 |---|---:|
 | Total participants (all ages) | 27,493 |
-| Merged variables (columns) | 212 |
-| Adults ≥20 with valid responses | 16,989 |
-| Gallbladder surgery with valid gallstone history | 1,935 |
-| 2017–2020 cycle | 1,016 |
-| 2021–2023 cycle | 919 |
-| Concordant (surgery + gallstones) | 1,426 (73.7%) |
-| Discordant (surgery + no reported gallstones) | 509 (26.3%) |
+| Merged variables (columns) | 344 |
+| Analytic cohort (Adults ≥20, no prior HTN diagnosis, valid BP) | 8,299 |
+| 2017–2020 cycle | 4,671 |
+| 2021–2023 cycle | 3,628 |
+| Undiagnosed Hypertension (mean BP ≥130/80 mmHg) | 2,683 (32.3%) |
+| Normotensive (mean BP <130/80 mmHg) | 5,616 (67.7%) |
 
 ### Key Variables:
-* Outcome & Cohort: Ever had gallbladder surgery; ever told by a doctor of gallstones (Medical Conditions Questionnaire).
-* Candidate features: Demographics (age, sex, race/ethnicity), socioeconomic/access factors (education, family income-to-poverty ratio, health insurance, routine healthcare access), and clinical/metabolic measures (BMI, waist circumference, diabetes, time since surgery, and laboratory measurements).
+- **Outcome & Cohort:** Adults (age ≥20) reporting no prior diagnosis of high blood pressure (`BPQ020 = "No"`), labeled by objective mean clinical examination blood pressure (`BPXO` ≥130/80 mmHg = Undiagnosed Hypertension; sensitivity analysis at ≥140/90 mmHg). All blood pressure readings are strictly excluded from input features to prevent target leakage.
+- **Candidate features:** Demographics (age, sex, race/ethnicity), socioeconomic/access factors (education, family income-to-poverty ratio, health insurance), dietary intake (daily sodium, potassium, sodium-to-potassium ratio, total calories, caffeine, alcohol), and clinical/anthropometric/laboratory measures (BMI, waist circumference, diabetes status, HbA1c, serum glucose, triglycerides, HDL & total cholesterol, and liver/kidney biochemistry markers).
 
 ## Research question:  
-Among adults reporting previous gallbladder surgery in NHANES 2017-2023, which demographic, socioeconomic, metabolic, clinical, and laboratory charachteristics distinguish those with and without a self-reported history of gallstones?*
+Among adults with no prior diagnosis of hypertension in NHANES 2017–2023, how accurately can an explainable machine learning model trained on routine demographic, dietary, anthropometric, and metabolic laboratory features identify undiagnosed hypertension, and does its performance generalize across survey cycles?
 
 ## Literature background:
 
 ### Paper 1, same data: 
-**Wang et al. Relationship of triglyceride-glucose index to gallstone prevalence and age at first gallstone surgery in American adults.**
-Scientific Reports. 2024;14:16749.
-([PMC11271289](https://pmc.ncbi.nlm.nih.gov/articles/PMC11271289/))  
+**Shapely additive values can effectively visualize pertinent covariates in machine learning when predicting hypertension.**
+([PMC10710553](https://pmc.ncbi.nlm.nih.gov/articles/PMC10710553/))  
 
 | Field | Summary |
 |---|---|
-| **Question** | Is the triglyceride-glucose (TyG) index associated with gallstone prevalence and age at first gallbladder surgery? |
-| **Data** | NHANES 2017–March 2020; 3,905 adults, including 421 reporting gallstones. |
-| **Method** | Multivariable logistic regression, generalized additive models, dose–response analysis and subgroup analysis. |
-| **Validation** | Sensitivity and subgroup analyses within the same dataset. No independent validation cohort. |
-| **Result** | Higher TyG was associated with gallstone prevalence (adjusted OR 1.25; 95% CI 1.04–1.51 per unit increase). |
-| **Left open** | Did not specifically characterize patients with previous gallbladder surgery according to their reported gallstone history. |
+| **Question** | Can an explainable gradient boosting model (`XGBoost` + `SHAP`) predict hypertension and quantify the relative contributions of nutritional vs. demographic covariates? |
+| **Data** | NHANES adult participants with dietary and demographic covariates; hypertension defined as BP ≥130/80 mmHg. |
+| **Method** | `XGBoost` binary classification paired with Shapley Additive Explanations (`SHAP`) values. |
+| **Validation** | Internal train/test evaluation within NHANES; no out-of-time validation across post-2020 cycles. |
+| **Result** | Nutritional covariates (sodium, caffeine, potassium, alcohol, calories) contributed 37% and demographic covariates contributed 63% to overall model predictions. |
+| **Left open** | Predicted *overall* hypertension (mixing already-diagnosed and undiagnosed patients) rather than isolating *undiagnosed* cases, omitted routine metabolic lab biomarkers, and did not test temporal generalization across post-2020 cycles. |
 
 ### Paper 2, related\same question:
-**Alli et al. Nineteen-year trends in incidence and indications for laparoscopic cholecystectomy: the NY State experience.**
-Surgical Endoscopy. 2017;31:1651–1658. 
-(https://link.springer.com/article/10.1007/s00464-016-5154-9)
+**Modeled state-level estimates of hypertension prevalence and undiagnosed hypertension among US adults during 2013–2015.**
+([PMC8031025](https://pmc.ncbi.nlm.nih.gov/articles/PMC8031025/))
+
 | Field | Summary |
 |---|---|
-| **Question** | Have the frequency and indications for laparoscopic cholecystectomy changed over time? |
-| **Data** | New York SPARCS administrative database, 1995–2013; 711,406 cholecystectomies, including 637,308 laparoscopic procedures. |
-| **Method** | Retrospective analysis using ICD-9 and CPT codes; log-linear Poisson regression for temporal trends. |
-| **Validation** | Additional analysis accounting for population changes. No independent validation or confirmation against pathology or imaging. |
-| **Result** | Calculous cholecystitis decreased by 20.1%, while acalculous cholecystitis and biliary dyskinesia increased by 94.2% and 331.7%, respectively, in relative frequency per 1,000 laparoscopic procedures. |
-| **Left open** | Baseline characteristics across surgical indications were described but limited to demographic and insurance data, without formal statistical comparisons or comprehensive clinical, metabolic and laboratory characterization. Discordance between surgical and diagnostic histories was not assessed. |
+| **Question** | Can demographic and health covariates accurately model the prevalence of undiagnosed hypertension among US adults unaware of their condition? |
+| **Data** | NHANES 2011–2014 adult participants reporting no prior diagnosis of hypertension. |
+| **Method** | Stratified multivariable logistic regression models. |
+| **Validation** | Model-based post-stratification and external survey benchmarking; no non-linear ML models or temporal evaluation on recent cycles. |
+| **Result** | Demonstrated that undiagnosed hypertension can be predicted from demographic and health covariates, with consistently higher undiagnosed prevalence among men than women. |
+| **Left open** | Relied on older NHANES cycles (2011–2014), the older 140/90 mmHg threshold, and linear logistic regression only—without non-linear ML, dietary/laboratory predictors, or individual-level explainability. |
 
-**The gap our project fills:** Despite extensive research on gallstone disease and management, studies comparing patients undergoing cholecystectomy with and without gallstones have largely focused on surgical indications and postoperative outcomes, with limited comprehensive patient characterization. To our knowledge, no previous NHANES study has specifically characterized patients reporting gallbladder surgery without a history of diagnosed gallstones.
+**The gap our project fills:** Existing NHANES machine learning studies predict *all* hypertension (mixing diagnosed and undiagnosed individuals) using random data splits, while prior undiagnosed-hypertension models rely on older survey cycles and linear regression without dietary or laboratory biomarkers. Our project builds and evaluates a leakage-free, explainable binary classifier (`XGBoost` + `SHAP`) specifically for **undiagnosed hypertension** on recent NHANES data (2017–2023), validated temporally across survey cycles and audited for subgroup fairness.
   
 ## Approach:
 ### Descriptive Analysis 
-Descriptive epidemiology to estimate the national prevalence of discordance and compare demographic, clinical, and socioeconomic distributions between concordant and discordant groups.  
+Descriptive epidemiology (weighted and unweighted) to estimate the prevalence of undiagnosed hypertension and compare demographic, dietary, socioeconomic, and metabolic distributions between undiagnosed hypertensive and normotensive adults.  
 ### Baseline Model: 
-Logistic regression using age and sex followed by multivariable analysis with additional features.
+Regularized multivariable logistic regression using demographics followed by full clinical, dietary, and laboratory features to establish an interpretable statistical benchmark (odds ratios, 95% CIs, baseline ROC-AUC and PR-AUC).
 ### Machine Learning & Explainability: 
-Compare multivariable logistic regression with tree based classification models such as gradient boosting (`XGBoost`) to capture non-linear relationships and interactions, paired with predictor importance and `SHAP` analysis to interpret global and individual features associated with model predictions.  
+Compare multivariable logistic regression with tree-based classification models such as gradient boosting (`XGBoost`) to capture non-linear relationships and interactions (e.g., age × BMI × sodium/potassium intake), paired with predictor importance and `SHAP` analysis to interpret global and individual features driving predictions.  
   
 ## Validation Strategy:
 ### Temporal Validation: 
-Train models on NHANES 2017–2020 (n = 1,016) and evaluate on NHANES 2021–2023 (n = 919).
+Train models on NHANES 2017–2020 (n = 4,671) and evaluate out-of-time generalization on NHANES 2021–2023 (n = 3,628).
 ### Pipeline Testing: 
-Automated `pytest` unit tests verifying zero participant leakage (`SEQN` disjointness), valid physiological/questionnaire value ranges, and proper handling of missingness and survey weights.  
+Automated `pytest` unit tests verifying zero participant leakage (`SEQN` disjointness), strict exclusion of blood pressure measurements from model input features (zero target leakage), valid physiological/questionnaire value ranges, and proper handling of missingness.  
 ### Metrics: 
-ROC-AUC, PR-AUC, calibration plots, and subgroup performance across demographic and socioeconomic strata.  
+ROC-AUC, PR-AUC, F1-score, calibration plots, and subgroup fairness performance (sensitivity/specificity) across age, sex, and race/ethnicity strata.  
     
 ## Timeline:  
 | Week | Date | Course Milestone | Team Deliverable |
 | :--- | :--- | :--- | :--- |
-| **Week 6** | Nov 25 | Project approval | Finalize `README.md`, verify 2017–2023 counts, add first weighted/unweighted summary table |
+| **Week 6** | Nov 25 | Project approval | Finalize `README.md`, verify 2017–2023 cohort counts (n = 8,299), add first summary table |
 | **Week 7** | Dec 2 | Requirements due | Complete `requirements.md` in Kiro; freeze cohort, missingness, and feature definitions |
-| **Week 8** | Dec 9 | Design spec due | Complete `design.md`; finalize merged analytic dataset and survey-weighted Table 1 |
-| **Week 9** | Dec 16 | EDA & task list | Complete EDA and `tasks.md`; run age/sex baseline and multivariable weighted logistic regression |
-| **Week 10** | Dec 23 | Tests & draft results | Train/tune XGBoost, run 2021–2023 temporal validation + SHAP, pass all `pytest` checks |
+| **Week 8** | Dec 9 | Design spec due | Complete `design.md`; finalize merged analytic dataset and baseline descriptive Table 1 |
+| **Week 9** | Dec 16 | EDA & task list | Complete EDA and `tasks.md`; run baseline and multivariable logistic regression |
+| **Week 10** | Dec 23 | Tests & draft results | Train/tune XGBoost, run 2021–2023 temporal validation + SHAP + subgroup fairness, pass all `pytest` checks |
 | **Week 11** | Dec 30 | Final submission | Code cleanup, reproducibility check, final report, and AI-use statement on Moodle |
 | **Week 12** | Jan 6/13 | Presentations | Present findings and clinical interpretation |
