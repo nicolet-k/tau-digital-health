@@ -1,0 +1,16 @@
+# Raw and processed datasets (never commit NHANES data)
+data/
+*.xpt
+*.XPT
+*.csv
+*.zip
+
+# Secrets & API keys
+.env
+
+# Python & Jupyter temporary files
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
