@@ -26,35 +26,28 @@
 ## Research question:  
 Among adults with no prior diagnosis of hypertension in NHANES 2017–2023, how accurately can an explainable machine learning model trained on routine demographic, dietary, anthropometric, and metabolic laboratory features identify undiagnosed hypertension, and does its performance generalize across survey cycles?
 
-## Literature background:
+## Literature Background
 
-### Paper 1, same data: 
-**Shapely additive values can effectively visualize pertinent covariates in machine learning when predicting hypertension.**
-([PMC10710553](https://pmc.ncbi.nlm.nih.gov/articles/PMC10710553/))  
+### Paper 1 (Same Data)
+**Study:** *Shapely additive values can effectively visualize pertinent covariates in machine learning when predicting hypertension* ([PMC10710553](https://pmc.ncbi.nlm.nih.gov/articles/PMC10710553/))
 
-| Field | Summary |
-|---|---|
-| **Question** | Can an explainable gradient boosting model (`XGBoost` + `SHAP`) predict hypertension and quantify the relative contributions of nutritional vs. demographic covariates? |
-| **Data** | NHANES (Jan 2017-Mar 2020, N = 9,650) adult participants with dietary and demographic covariates; hypertension defined as BP ≥130/80 mmHg. |
-| **Method** | `XGBoost` binary classification paired with Shapley Additive Explanations (`SHAP`) values. |
-| **Validation** | Internal train/test evaluation within NHANES; no out-of-time validation across post-2020 cycles. Random 80:20 split (7,720 train / 1,930 test). |
-| **Result** | Nutritional covariates (sodium, caffeine, potassium, alcohol, calories) contributed 37% and demographic covariates contributed 63% to overall model predictions. |
-| **Left open** | Predicted *overall* hypertension (mixing already-diagnosed and undiagnosed patients) rather than isolating *undiagnosed* cases, omitted routine metabolic lab biomarkers, and did not test temporal generalization across post-2020 cycles. |
+| Dimension | Summary |
+| :--- | :--- |
+| **What they did** | Built an `XGBoost` model on NHANES data to predict hypertension (BP ≥ 130/80 mmHg) using nutritional and demographic covariates, paired with `SHAP` values for model transparency. |
+| **What they found** | Nutritional covariates (sodium, caffeine, potassium, alcohol, calories) contributed 37% and demographic factors contributed 63% to overall model predictions. |
+| **What they left open** | Predicted *overall* hypertension (including already-diagnosed patients) rather than isolating *undiagnosed* cases, did not incorporate routine metabolic lab biomarkers, and did not test temporal generalization across post-2020 NHANES cycles. |
 
-### Paper 2, related\same question:
-**Modeled state-level estimates of hypertension prevalence and undiagnosed hypertension among US adults during 2013–2015.**
-([PMC8031025](https://pmc.ncbi.nlm.nih.gov/articles/PMC8031025/))
+### Paper 2 (Similar Question)
+**Study:** Ihenetu et al., *Journal of Medical Internet Research* (2026) — *Evaluation of a National Health Service Machine-Learning Model for Hypertension Case-Finding: Retrospective Cohort Study* ([PMC13577441](https://pmc.ncbi.nlm.nih.gov/articles/PMC13577441/))
 
-| Field | Summary |
-|---|---|
-| **Question** | Can NHANES-fitted models estimate state-level hypertension and undiagnosed hypertension prevalence from BRFSS survey data? |
-| **Data** | NHANES 2011–2014 adult participants reporting no prior diagnosis of hypertension. |
-| **Method** | Stratified multivariable logistic regression models. |
-| **Validation** | Model-based post-stratification and external survey benchmarking; no non-linear ML models or temporal evaluation on recent cycles. |
-| **Result** | Demonstrated that undiagnosed hypertension can be predicted from demographic and health covariates, with consistently higher undiagnosed prevalence among men than women. |
-| **Left open** | Relied on older NHANES cycles (2011–2014), the older 140/90 mmHg threshold, and linear logistic regression only—without non-linear ML, dietary/laboratory predictors, or individual-level explainability. |
+| Dimension | Summary |
+| :--- | :--- |
+| **What they did** | Evaluated a deployed UK NHS machine-learning model designed to identify adults at risk of undiagnosed hypertension across ~1.8M primary-care patients using sociodemographic and census variables, comparing it against logistic regression and auditing performance across demographic subgroups. |
+| **What they found** | Model performance was comparable to a more interpretable logistic regression baseline, and predictions showed strong age disparities (96.2% predicted positive in ages 70–79 vs. 0.08% in ages 20–39), highlighting the need for subgroup fairness checks in hypertension screening. |
+| **What they left open** | Relied only on sociodemographic and census features without dietary intake or routine metabolic lab biomarkers, lacked standardized blood pressure examination ground truth across all adults, and did not include `SHAP` feature-level explainability. |
 
-**The gap our project fills:** Existing NHANES machine learning studies predict *all* hypertension (mixing diagnosed and undiagnosed individuals) using random data splits, while prior undiagnosed-hypertension models rely on older survey cycles and linear regression without dietary or laboratory biomarkers. Our project builds and evaluates a leakage-free, explainable binary classifier (`XGBoost` + `SHAP`) specifically for **undiagnosed hypertension** on recent NHANES data (2017–2023), validated temporally across survey cycles and audited for subgroup fairness.
+### The Gap Our Project Fills
+Existing NHANES machine learning studies predict *all* hypertension (mixing diagnosed and undiagnosed individuals), while real-world ML case-finding models for undiagnosed hypertension rely primarily on sociodemographic variables and struggle with age-group disparities. Our project builds and evaluates a leakage-free, explainable binary classifier (`XGBoost` + `SHAP`) specifically for **undiagnosed hypertension** on recent NHANES data (2017–2023), testing whether adding routine dietary and metabolic laboratory markers improves upon a logistic regression baseline under temporal validation and a subgroup fairness audit.
   
 ## Approach:
 ### Descriptive Analysis 
