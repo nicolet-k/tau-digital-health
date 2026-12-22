@@ -1,20 +1,14 @@
 # Design Document: Screening for Undiagnosed Hypertension (NHANES 2017–2023)
 
-## 1. Overview & Data Flow
+## Overview
 
-This document translates the project requirements into a modular, reproducible Python pipeline running on standard CPU hardware. The pipeline processes raw NHANES `.XPT` files locally, enforces strict anti-leakage boundaries between the training cycle (`2017–2020`) and the held-out test cycle (`2021–2023`), trains an interpretable baseline alongside an explainable gradient boosting model, and verifies all assumptions via automated `pytest` tests.
-
-### End-to-End Pipeline Flow
-1. **Data Acquisition & Merging (`src/data_load.py`):** Download 11 NHANES `.XPT` modules for both cycles (`P_*` and `*_L`) into local `data/raw/`, left-join on `SEQN` per cycle, and tag `SURVEY_CYCLE`.
-2. **Cohort & Outcome Builder (`src/cohort.py`):** Filter to adults aged `>= 20`, `BPQ020 == "No"`, and valid `BPXO` readings; compute primary (`>= 130/80 mmHg`) and sensitivity (`>= 140/90 mmHg`) targets; log inclusion/exclusion flow (expected `n = 8,299`).
-3. **Temporal Split:** Separate into Training Cycle `2017–2020` (`n = 4,671`) and Held-Out Test Cycle `2021–2023` (`n = 3,628`).
-4. **Preprocessing (`src/preprocess.py`):** Load allowed features from `config/features.yaml`, strictly drop all `BPXO*` / `BPQ*` / BP-derived columns, fit imputers/encoders/scalers on **training data only**, and transform the test set without refitting.
-5. **Modeling (`src/models.py`):** Train Regularized Logistic Regression baselines (demographics-only and full feature set) and `XGBoost` (tuned with 5-fold `GroupKFold` CV by `SEQN` on training cycle only). Select decision threshold on training data only.
-6. **Out-of-Time Evaluation (`src/evaluate.py`):** Evaluate on `2021–2023` using ROC-AUC, PR-AUC, F1, Sensitivity, Specificity, Calibration plots, `SHAP` global + individual explanations, and Subgroup Fairness Audit (age, sex, race/ethnicity).
+This pipeline runs entirely on standard CPU hardware, processes raw NHANES `.XPT` files locally, and enforces a strict temporal boundary between the training cycle (`2017–2020`) and the held-out test cycle (`2021–2023`). It is organized into five independent Python modules under `src/`, a single configuration source of truth under `config/`, and an automated `pytest` suite under `tests/`.
 
 ---
 
-## 2. Repository Structure
+## Architecture
+
+### Repository Structure
 
 - `.gitignore` — Excludes `data/`, `*.xpt`, `*.csv`, `.env`, and temporary caches
 - `README.md` — Project overview and instructions to reproduce
@@ -41,94 +35,163 @@ This document translates the project requirements into a modular, reproducible P
   - `tables/` — Table 1, missingness summary, metric comparison CSVs
   - `figures/` — ROC/PR curves, calibration plots, `SHAP` & fairness plots
 
+### Data Flow
+
+```mermaid
+flowchart TD
+    A["CDC Public URLs\n(P_*.xpt, *_L.xpt)"] --> B["data_load.py\nDownload & merge 11 modules per cycle\nLeft-join on SEQN, tag SURVEY_CYCLE"]
+    B --> C["cohort.py\nFilter age ≥ 20, BPQ020=No, valid BP\nCompute MEAN_SYS_BP, MEAN_DIA_BP\nLabel target_130_80 & target_140_90"]
+    C --> D["eda.py\nMissingness report + Table 1\nSurvey-weighted prevalence"]
+    C --> E["Temporal Split\n2017–2020 Train n=4,671\n2021–2023 Test n=3,628"]
+    E --> F["preprocess.py\nColumnTransformer fit on TRAIN ONLY\nEnforce forbidden_prefixes from features.yaml"]
+    F --> G["models.py\nLogistic Regression 1A (demographics only)\nLogistic Regression 1B (full features)\nXGBoost (5-fold GroupKFold CV on train)"]
+    G --> H["evaluate.py\nOut-of-time test on 2021–2023\nROC-AUC, PR-AUC, F1, Sensitivity, Specificity\nCalibration, SHAP, Subgroup Fairness Audit"]
+    H --> I["outputs/tables/ & outputs/figures/"]
+    F --> J["tests/test_pipeline.py\nLeakage, counts, ranges, NaN checks"]
+```
+
+### End-to-End Steps
+
+1. **Data Acquisition & Merging (`src/data_load.py`):** Download 11 NHANES `.XPT` modules for both cycles (`P_*` and `*_L`) into local `data/raw/`, left-join on `SEQN` per cycle, and tag `SURVEY_CYCLE`.
+2. **Cohort & Outcome Builder (`src/cohort.py`):** Filter to adults aged `>= 20`, `BPQ020 == "No"`, and valid `BPXO` readings; compute primary (`>= 130/80 mmHg`) and sensitivity (`>= 140/90 mmHg`) targets; log inclusion/exclusion flow (expected `n = 8,299`).
+3. **Temporal Split:** Separate into Training Cycle `2017–2020` (`n = 4,671`) and Held-Out Test Cycle `2021–2023` (`n = 3,628`).
+4. **Preprocessing (`src/preprocess.py`):** Load allowed features from `config/features.yaml`, strictly drop all `BPXO*` / `BPQ*` / BP-derived columns, fit imputers/encoders/scalers on **training data only**, and transform the test set without refitting.
+5. **Modeling (`src/models.py`):** Train Regularized Logistic Regression baselines (demographics-only and full feature set) and `XGBoost` (tuned with 5-fold `GroupKFold` CV by `SEQN` on training cycle only). Select decision threshold on training data only.
+6. **Out-of-Time Evaluation (`src/evaluate.py`):** Evaluate on `2021–2023` using ROC-AUC, PR-AUC, F1, Sensitivity, Specificity, Calibration plots, `SHAP` global + individual explanations, and Subgroup Fairness Audit (age, sex, race/ethnicity).
+
 ---
 
-## 3. Component Design (Mapped to Requirements)
+## Components
 
-### 3.1 Data Acquisition & Merging (`src/data_load.py`) — *Req 1, Req 11*
-- **Inputs:** CDC public URLs for NHANES `2017–March 2020` (`P_*.xpt`) and `August 2021–August 2023` (`*_L.xpt`).
+### `src/data_load.py`
+
+- **`download_nhanes_modules(cycles: dict, output_dir: Path) -> None`** — Downloads `.XPT` files into `data/raw/` if not already cached.
+- **`merge_cycle(cycle_name: str, raw_dir: Path) -> pd.DataFrame`** — Reads all 11 modules for a cycle via `pandas.read_sas(..., format="xport")`, left-joins on `SEQN`, drops duplicate non-key columns, appends `SURVEY_CYCLE`, and logs participant and variable counts.
+- **Inputs:** CDC public URLs for `2017–March 2020` (`P_*.xpt`) and `August 2021–August 2023` (`*_L.xpt`).
 - **Modules (11 per cycle):** `DEMO`, `BPXO`, `BPQ`, `DR1TOT`, `HIQ`, `DIQ`, `BMX`, `BIOPRO`, `GHB`, `HDL`, `TCHOL`.
-- **Behavior:**
-  - Downloads `.XPT` files into `data/raw/` if not already cached locally.
-  - Reads files via `pandas.read_sas(..., format="xport")`.
-  - Merges all modules within each cycle via a left join anchored on `DEMO` using `SEQN`, dropping duplicate non-key columns.
-  - Appends a `SURVEY_CYCLE` column (`"2017-2020"` or `"2021-2023"`) and logs participant and variable counts after merging.
 
-### 3.2 Cohort Construction & Outcome Labeling (`src/cohort.py`) — *Req 1, Req 2*
-- **Blood Pressure Computation:** Computes `MEAN_SYS_BP` (row-wise mean of available `BPXOSY1`–`BPXOSY3`) and `MEAN_DIA_BP` (row-wise mean of available `BPXODI1`–`BPXODI3`).
-- **Sequential Filtering & Flow Logging:** Logs exact participant counts at every step:
-  1. Total merged participants across both cycles.
-  2. Adults aged `RIDAGEYR >= 20`.
-  3. Self-reported no prior hypertension diagnosis (`BPQ020 == 2`, "No").
-  4. Non-null `MEAN_SYS_BP` and `MEAN_DIA_BP`.
-- **Verification:** Checks final cohort size against expected `n = 8,299` (`4,671` in `2017–2020`, `3,628` in `2021–2023`) and logs an explicit explanation if counts differ.
-- **Outcome Columns:**
-  - `target_130_80` (Primary): `1` if `MEAN_SYS_BP >= 130` or `MEAN_DIA_BP >= 80`, else `0` (expected prevalence: `2,683 / 8,299 = 32.3%`).
-  - `target_140_90` (Sensitivity): `1` if `MEAN_SYS_BP >= 140` or `MEAN_DIA_BP >= 90`, else `0`.
+### `src/cohort.py`
 
-### 3.3 Feature Configuration & Leakage Prevention (`config/features.yaml`, `src/preprocess.py`) — *Req 3, Req 4*
-- **Single Source of Truth (`config/features.yaml`):** Explicitly lists:
-  - `candidate_features`: grouped into demographics, socioeconomic/access, dietary intake (including derived `sodium_to_potassium_ratio`), and clinical/anthropometric/laboratory markers.
-  - `forbidden_prefixes`: `["BPXO", "BPQ", "MEAN_SYS", "MEAN_DIA", "target_"]` — enforced programmatically so no BP-related or post-diagnosis treatment variable can enter `X`.
-  - `missingness_threshold`: configurable maximum allowed missingness (to be finalized in *Open Decisions*).
-- **Preprocessing (`sklearn.compose.ColumnTransformer`):**
-  - Numeric pipeline: imputation (strategy per *Open Decisions*, e.g., median) + standard scaling (for Logistic Regression).
-  - Categorical pipeline: most-frequent / missing-category imputation + one-hot encoding (`handle_unknown="ignore"`).
-  - **Strict Fit Boundary:** `.fit()` is called exclusively on the `2017–2020` training data (and inside each CV fold); the `2021–2023` test set only calls `.transform()`.
-  - Features absent in one of the two cycles are flagged during data loading and handled explicitly per *Open Decisions*.
+- **`build_cohort(df: pd.DataFrame) -> pd.DataFrame`** — Applies sequential inclusion filters and returns the analytic cohort with outcome columns.
+- **`log_flow(df: pd.DataFrame, step: str) -> None`** — Writes participant count after each exclusion step.
+- **Outputs:** DataFrame with columns `SEQN`, `SURVEY_CYCLE`, all candidate features, `MEAN_SYS_BP`, `MEAN_DIA_BP`, `target_130_80`, `target_140_90`.
 
-### 3.4 Descriptive Analysis & Missingness Reporting (`src/eda.py`) — *Req 4, Req 5*
-- **Missingness Report:** Computes percentage of missing values per feature overall and stratified by `SURVEY_CYCLE`, flagging features above the agreed threshold and saving to `outputs/tables/missingness_summary.csv`.
-- **Table 1:** Compares undiagnosed hypertensive (`1`) vs. normotensive (`0`) adults across demographic, socioeconomic, dietary, and metabolic variables.
-- **Survey Weights:** Reports both unweighted and survey-weighted prevalence estimates, explicitly documenting the NHANES weight variable used (e.g., `WTMECPRP` for 2017–2020 and `WTMEC2YR` for 2021–2023, or combined cycle weights per CDC guidance). Saves Table 1 to `outputs/tables/table1.csv` (no participant-level data).
+### `src/preprocess.py`
 
-### 3.5 Modeling & Temporal Validation (`src/models.py`) — *Req 6, Req 7, Req 8*
-- **Temporal Split:**
-  - Training set: `SURVEY_CYCLE == "2017-2020"` (`n = 4,671`).
-  - Held-out test set: `SURVEY_CYCLE == "2021-2023"` (`n = 3,628`).
-- **Baseline Model (Logistic Regression):**
-  - Model 1A: Regularized multivariable Logistic Regression using **demographics only**.
-  - Model 1B: Regularized multivariable Logistic Regression using the **full feature set**.
-  - Reports odds ratios (OR) with 95% confidence intervals alongside benchmark ROC-AUC and PR-AUC.
-- **Machine Learning Model (`XGBoost`):**
-  - Trained on the exact same training data and feature set as Model 1B.
-  - Hyperparameter tuning via `GroupKFold` cross-validation (5 folds, grouped by `SEQN`) strictly inside `2017–2020`.
-  - Fixed `random_state = 42` across all splits and models.
-- **Sensitivity Analysis:** Re-runs the full baseline + `XGBoost` pipeline using `target_140_90` and logs side-by-side results.
+- **`build_preprocessor(features_cfg: dict) -> ColumnTransformer`** — Constructs the `sklearn` pipeline from `config/features.yaml`; must be called before `.fit()`.
+- **`fit_transform_train(preprocessor, X_train) -> np.ndarray`** — Fits on training data and returns transformed matrix.
+- **`transform_test(preprocessor, X_test) -> np.ndarray`** — Applies the already-fitted transformer to test data; raises `NotFittedError` if called before `fit_transform_train`.
 
-### 3.6 Evaluation, Explainability & Fairness (`src/evaluate.py`) — *Req 7, Req 8, Req 9*
-- **Decision Threshold Selection:** Chosen strictly on out-of-fold predictions from the `2017–2020` training cycle (rule documented per *Open Decisions*, e.g., Youden's J or fixed sensitivity target), then applied unchanged to `2021–2023`.
-- **Metrics Reported (Train CV vs. Test Cycle side-by-side):**
-  - ROC-AUC, PR-AUC, F1-score, Sensitivity, Specificity, and Calibration curves (reliability diagram + Brier score).
-- **Explainability (`SHAP`):**
-  - Computes `shap.TreeExplainer` values for the final `XGBoost` model.
-  - Exports global feature importance (beeswarm + bar plot) and at least one individual-level waterfall explanation to `outputs/figures/`.
-- **Subgroup Fairness Audit:**
-  - Evaluates Sensitivity, Specificity, and ROC-AUC on `2021–2023` stratified by **age group** (e.g., 20–39, 40–59, 60+), **sex**, and **race/ethnicity**.
-  - Flags any subgroup with `n < 50` (or fewer than 10 positive cases) as unstable and reports exact subgroup sample sizes.
+### `src/models.py`
+
+- **`train_logistic(X_train, y_train, feature_names, model_id: str) -> LogisticRegression`** — Trains regularized Logistic Regression; `model_id` is `"1A"` (demographics only) or `"1B"` (full features).
+- **`train_xgboost(X_train, y_train, groups, cfg: dict) -> XGBClassifier`** — Tunes via 5-fold `GroupKFold` CV and returns the final fitted model.
+- **`select_threshold(model, X_oof, y_oof) -> float`** — Returns the binary classification threshold chosen on out-of-fold training predictions.
+
+### `src/evaluate.py`
+
+- **`evaluate_model(model, X_test, y_test, threshold: float) -> dict`** — Returns ROC-AUC, PR-AUC, F1, Sensitivity, Specificity, and Brier score.
+- **`plot_calibration(model, X_test, y_test, out_dir: Path) -> None`** — Saves reliability diagram to `outputs/figures/`.
+- **`shap_analysis(model, X_test, feature_names, out_dir: Path) -> None`** — Saves beeswarm, bar, and waterfall plots.
+- **`subgroup_fairness_audit(model, df_test, threshold: float, out_dir: Path) -> None`** — Stratifies by age group, sex, and race/ethnicity; flags subgroups with `n < 50` or fewer than 10 positive cases.
+
+### `config/features.yaml`
+
+Single source of truth consumed by `preprocess.py` and `models.py`:
+
+```yaml
+candidate_features:
+  demographics: [RIDAGEYR, RIAGENDR, RIDRETH3]
+  socioeconomic: [DMDEDUC2, INDFMPIR, HIQ011]
+  dietary: [DR1TSODI, DR1TPOTA, sodium_to_potassium_ratio, DR1TKCAL, DR1TCAFF, DR1TALCO]
+  clinical: [BMXBMI, BMXWAIST, DIQ010, LBXGH, LBXGLU, LBXTR, LBDHDD, LBXTC, ...]
+
+forbidden_prefixes: [BPXO, BPQ, MEAN_SYS, MEAN_DIA, target_]
+
+missingness_threshold: 0.30   # open decision — confirm with team
+random_state: 42
+```
 
 ---
 
-## 4. Testing Strategy (`tests/test_pipeline.py`) — *Req 10*
+## Data Models
 
-Automated `pytest` suite that must pass before any final metrics or figures are reported:
+### Analytic Cohort DataFrame
 
-| Test Case | Requirement Verified | Assertion |
+| Column | Type | Description |
 | :--- | :--- | :--- |
-| `test_no_seqn_overlap` | Req 8, Req 10 | `set(train["SEQN"]).isdisjoint(set(test["SEQN"]))` |
-| `test_no_bp_leakage` | Req 3, Req 10 | Zero columns in `X` match `BPXO*`, `BPQ*`, `MEAN_SYS*`, `MEAN_DIA*`, or `target_*` |
-| `test_cohort_criteria_and_counts` | Req 1, Req 10 | All rows satisfy `RIDAGEYR >= 20`, `BPQ020 == 2`, non-null BP; counts match documented cohort |
-| `test_plausible_ranges` | Req 10 | Age in `[20, 120]`, BMI in `[10, 100]`, Systolic BP in `[60, 260]`, Diastolic BP in `[30, 160]`, HbA1c in `[3, 20]` |
-| `test_missing_data_handling` | Req 4, Req 10 | Preprocessed matrices contain no `NaN` or `inf` values (for models requiring complete input) |
-| `test_binary_target_integrity` | Req 2 | Target values are strictly `{0, 1}` with zero missing values |
+| `SEQN` | int | NHANES participant identifier (primary key) |
+| `SURVEY_CYCLE` | str | `"2017-2020"` or `"2021-2023"` |
+| `RIDAGEYR` | float | Age in years (`>= 20` after filtering) |
+| `BPQ020` | int | Self-reported hypertension diagnosis (`2` = "No") |
+| `BPXOSY1`–`BPXOSY3` | float | Examined systolic BP readings (dropped before model input) |
+| `BPXODI1`–`BPXODI3` | float | Examined diastolic BP readings (dropped before model input) |
+| `MEAN_SYS_BP` | float | Row-wise mean of available `BPXOSY1`–`BPXOSY3` (dropped before model input) |
+| `MEAN_DIA_BP` | float | Row-wise mean of available `BPXODI1`–`BPXODI3` (dropped before model input) |
+| `target_130_80` | int | Primary outcome: `1` if `MEAN_SYS_BP >= 130` or `MEAN_DIA_BP >= 80` |
+| `target_140_90` | int | Sensitivity outcome: `1` if `MEAN_SYS_BP >= 140` or `MEAN_DIA_BP >= 90` |
+| *(candidate features)* | float/int | All columns listed in `config/features.yaml` under `candidate_features` |
+
+**Expected cohort counts:** `n = 8,299` total (`4,671` in `2017–2020`, `3,628` in `2021–2023`). Expected primary outcome prevalence: `2,683 / 8,299 = 32.3%`.
+
+### Feature Matrix `X`
+
+- Shape: `(n_samples, n_features)` where all columns match `candidate_features` in `config/features.yaml`.
+- **Invariant:** Zero columns match any prefix in `forbidden_prefixes`.
+- Numeric columns: imputed (median, fitted on train) + standard-scaled (for Logistic Regression).
+- Categorical columns: imputed (most-frequent) + one-hot encoded (`handle_unknown="ignore"`).
+
+### Output Artifacts
+
+| Path | Contents |
+| :--- | :--- |
+| `outputs/tables/missingness_summary.csv` | Missingness % per feature, overall and per cycle |
+| `outputs/tables/table1.csv` | Table 1 (no participant-level data) |
+| `outputs/tables/logistic_regression_ors.csv` | Odds ratios with 95% CI |
+| `outputs/tables/model_comparison.csv` | ROC-AUC, PR-AUC, F1, Sensitivity, Specificity, Brier score (CV vs. Test) |
+| `outputs/tables/subgroup_fairness.csv` | Per-subgroup Sensitivity, Specificity, ROC-AUC with sample sizes |
+| `outputs/tables/sensitivity_140_90.csv` | Full metric comparison under the `>= 140/90 mmHg` threshold |
+| `outputs/figures/` | ROC/PR curves, calibration plots, SHAP plots, fairness charts |
 
 ---
 
-## 5. Open Design Decisions (Linked to `requirements.md`)
+## Error Handling
+
+| Scenario | Detection Point | Response |
+| :--- | :--- | :--- |
+| `.XPT` file download fails | `data_load.py` | Raise `RuntimeError` with the URL and HTTP status; do not proceed to merge |
+| Cohort count deviates from `n = 8,299` | `cohort.py` | Log a warning with the actual count and the first diverging filter step; do not raise — allow the pipeline to continue with an explanation |
+| A `forbidden_prefix` column is found in `X` | `preprocess.py` | Raise `ValueError` listing the offending columns before any model is trained |
+| `transform_test` called before `fit_transform_train` | `preprocess.py` | Raise `sklearn.exceptions.NotFittedError` |
+| A candidate feature is missing in one cycle | `data_load.py` | Log the feature name and affected cycle; handle per the decision in `config/features.yaml` (default: drop from both cycles) |
+| Feature missingness exceeds `missingness_threshold` | `eda.py` | Flag in `outputs/tables/missingness_summary.csv` and log a warning; exclusion confirmed by the team via `config/features.yaml` |
+| Any `pytest` test fails | `tests/test_pipeline.py` | The pipeline must not produce final results until all tests pass (enforced by running `pytest -v` as a prerequisite step) |
+
+---
+
+## Correctness Properties
+
+### Open Design Decisions (Linked to `requirements.md`)
 
 These parameters are isolated in `config/features.yaml` so the team can finalize them without rewriting pipeline code:
+
 1. **Missingness Strategy & Cutoff:** Default planned — median/mode imputation (fitted on train only) + exclude features with `> 30%` missingness (to confirm with team).
 2. **Survey Weights:** Default planned — use NHANES examination weights (`WTMECPRP` / `WTMEC2YR`) for descriptive Table 1 prevalence; confirm whether unweighted or weighted training is preferred for `XGBoost`.
 3. **Cycle-Specific Features:** Default planned — drop features collected in only one cycle to preserve strict temporal comparability.
 4. **Decision Threshold Rule:** Default planned — maximize Youden's J (`Sensitivity + Specificity - 1`) on `2017–2020` CV out-of-fold predictions (or fix Sensitivity at `0.80` for screening).
 5. **Diabetes / HbA1c Leakage Check:** Verify during EDA whether self-reported diabetes treatment introduces proxy leakage or remains a legitimate routine clinical predictor.
+
+---
+
+## Testing Strategy
+
+Automated `pytest` suite in `tests/test_pipeline.py`. All tests must pass before any final metrics or figures are reported.
+
+| Test | Requirement | Assertion |
+| :--- | :--- | :--- |
+| `test_no_seqn_overlap` | Req 8, Req 10 | `set(train["SEQN"]).isdisjoint(set(test["SEQN"]))` |
+| `test_no_bp_leakage` | Req 3, Req 10 | Zero columns in `X` match `BPXO*`, `BPQ*`, `MEAN_SYS*`, `MEAN_DIA*`, or `target_*` |
+| `test_cohort_criteria_and_counts` | Req 1, Req 10 | All rows satisfy `RIDAGEYR >= 20`, `BPQ020 == 2`, non-null BP; counts match documented cohort |
+| `test_plausible_ranges` | Req 10 | Age in `[20, 120]`, BMI in `[10, 100]`, Systolic BP in `[60, 260]`, Diastolic BP in `[30, 160]`, HbA1c in `[3, 20]` |
+| `test_missing_data_handling` | Req 4, Req 10 | Preprocessed matrices contain no `NaN` or `inf` values |
+| `test_binary_target_integrity` | Req 2 | Target values are strictly `{0, 1}` with zero missing values |
