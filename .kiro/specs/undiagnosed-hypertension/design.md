@@ -171,6 +171,10 @@ random_state: 42
 
 ## Correctness Properties
 
+- **No SEQN overlap:** Every participant ID appears in exactly one cycle; the training set (`2017–2020`) and test set (`2021–2023`) are fully disjoint.
+- **Zero BP leakage:** No column matching `BPXO*`, `BPQ*`, `MEAN_SYS*`, `MEAN_DIA*`, or `target_*` may appear in the model input matrix `X`.
+- **Train-only preprocessing fit:** All imputers, encoders, and scalers are fitted exclusively on the `2017–2020` training data; the `2021–2023` test set receives only `.transform()` calls.
+
 ### Open Design Decisions (Linked to `requirements.md`)
 
 These parameters are isolated in `config/features.yaml` so the team can finalize them without rewriting pipeline code:
