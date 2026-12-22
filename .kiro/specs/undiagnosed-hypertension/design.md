@@ -61,7 +61,7 @@ flowchart TD
 
 ---
 
-## Components
+## Components and Interfaces
 
 ### `src/data_load.py`
 
