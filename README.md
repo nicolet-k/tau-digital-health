@@ -1,77 +1,112 @@
-# Screening for Undiagnosed Hypertension Using Explainable Machine Learning on NHANES 2017–2023
-## Team: 
-- Nicole Tesla Kreimer
-- Erna Jiraskova
-- Pavel Eidelman
+# Screening for Undiagnosed Hypertension in NHANES 2017–2023
 
----
+This project builds a machine learning pipeline to identify adults with undiagnosed hypertension (≥130/80 mmHg, self-reported diagnosis absent) using NHANES survey cycles 2017–2023. The pipeline benchmarks Logistic Regression against XGBoost across three feature tiers — sociodemographic only, plus dietary intake, plus routine metabolic labs — and includes SHAP-based explainability and a mandatory subgroup fairness audit across age, sex, and race/ethnicity strata. Models are trained on the 2017–2020 cycle and evaluated on the held-out 2021–2023 cycle to enforce temporal validation.
 
-## Dataset  
-### Source: NHANES (open dataset)  
-### Size:  
-| Population | N |
-|---|---:|
-| Total participants (all ages) | 27,493 |
-| Merged variables (columns) | 344 |
-| Analytic cohort (Adults ≥20, no prior HTN diagnosis, valid BP) | 8,299 |
-| 2017–2020 cycle | 4,671 |
-| 2021–2023 cycle | 3,628 |
-| Undiagnosed Hypertension (mean BP ≥130/80 mmHg) | 2,683 (32.3%) |
-| Normotensive (mean BP <130/80 mmHg) | 5,616 (67.7%) |
+## Team
 
-### Key Variables:
-- **Outcome & Cohort:** Adults (age ≥20) reporting no prior diagnosis of high blood pressure (`BPQ020 = "No"`), labeled by objective mean clinical examination blood pressure (`BPXO` ≥130/80 mmHg = Undiagnosed Hypertension; sensitivity analysis at ≥140/90 mmHg). All blood pressure readings are strictly excluded from input features to prevent target leakage.
-- **Candidate features:** Demographics (age, sex, race/ethnicity), socioeconomic/access factors (education, family income-to-poverty ratio, health insurance), dietary intake (daily sodium, potassium, sodium-to-potassium ratio, total calories, caffeine, alcohol), and clinical/anthropometric/laboratory measures (BMI, waist circumference, diabetes status, HbA1c, serum glucose, triglycerides, HDL & total cholesterol, and liver/kidney biochemistry markers).
+Nicole Tesla Kreimer, Erna Jiraskova, Pavel Eidelman
 
-## Research question:  
-Among adults with no prior diagnosis of hypertension in NHANES 2017–2023, how accurately can an explainable machine learning model trained on routine demographic, dietary, anthropometric, and metabolic laboratory features identify undiagnosed hypertension, and does its performance generalize across survey cycles?
+## Repository structure
 
-## Literature Background
+```
+tau-digital-health/
+├── config/
+│   └── features.yaml          # Feature tier definitions and random seed
+├── src/
+│   ├── data_load.py           # Download and merge NHANES XPT modules
+│   ├── cohort.py              # Build analytic cohort and label outcomes
+│   ├── eda.py                 # Missingness summary and Table 1
+│   ├── preprocess.py          # Temporal split and leakage audit
+│   ├── models.py              # Train LR (tiers 1–3) and XGBoost
+│   └── evaluate.py            # Metrics, plots, SHAP, fairness audit
+├── tests/
+├── outputs/
+│   ├── tables/
+│   └── figures/
+├── data/                      # gitignored — not committed
+├── requirements.txt
+└── README.md
+```
 
-### Paper 1 (Same Data)
-**Study:** *Shapely additive values can effectively visualize pertinent covariates in machine learning when predicting hypertension* ([PMC10710553](https://pmc.ncbi.nlm.nih.gov/articles/PMC10710553/))
+## Prerequisites
 
-| Dimension | Summary |
-| :--- | :--- |
-| **What they did** | Built an `XGBoost` model on NHANES data to predict hypertension (BP ≥ 130/80 mmHg) using nutritional and demographic covariates, paired with `SHAP` values for model transparency. |
-| **What they found** | Nutritional covariates (sodium, caffeine, potassium, alcohol, calories) contributed 37% and demographic factors contributed 63% to overall model predictions. |
-| **What they left open** | Predicted *overall* hypertension (including already-diagnosed patients) rather than isolating *undiagnosed* cases, did not incorporate routine metabolic lab biomarkers, and did not test temporal generalization across post-2020 NHANES cycles. |
+- Python 3.10+
 
-### Paper 2 (Similar Question)
-**Study:** Ihenetu et al., *Journal of Medical Internet Research* (2026) — *Evaluation of a National Health Service Machine-Learning Model for Hypertension Case-Finding: Retrospective Cohort Study* ([PMC13577441](https://pmc.ncbi.nlm.nih.gov/articles/PMC13577441/))
+Install all dependencies:
 
-| Dimension | Summary |
-| :--- | :--- |
-| **What they did** | Evaluated a deployed UK NHS machine-learning model designed to identify adults at risk of undiagnosed hypertension across ~1.8M primary-care patients using sociodemographic and census variables, comparing it against logistic regression and auditing performance across demographic subgroups. |
-| **What they found** | Model performance was comparable to a more interpretable logistic regression baseline, and predictions showed strong age disparities (96.2% predicted positive in ages 70–79 vs. 0.08% in ages 20–39), highlighting the need for subgroup fairness checks in hypertension screening. |
-| **What they left open** | Relied only on sociodemographic and census features without dietary intake or routine metabolic lab biomarkers, lacked standardized blood pressure examination ground truth across all adults, and did not include `SHAP` feature-level explainability. |
+```bash
+pip install -r requirements.txt
+```
 
-### The Gap Our Project Fills
-Existing NHANES machine learning studies predict *all* hypertension (mixing diagnosed and undiagnosed individuals), while real-world ML case-finding models for undiagnosed hypertension rely primarily on sociodemographic variables and struggle with age-group disparities. Our project builds and evaluates a leakage-free, explainable binary classifier (`XGBoost` + `SHAP`) specifically for **undiagnosed hypertension** on recent NHANES data (2017–2023), testing whether adding routine dietary and metabolic laboratory markers improves upon a logistic regression baseline under temporal validation and a subgroup fairness audit.
-  
-## Approach:
-### Descriptive Analysis 
-Descriptive epidemiology (weighted and unweighted) to estimate the prevalence of undiagnosed hypertension and compare demographic, dietary, socioeconomic, and metabolic distributions between undiagnosed hypertensive and normotensive adults.  
-### Baseline Model: 
-Regularized multivariable logistic regression using demographics followed by full clinical, dietary, and laboratory features to establish an interpretable statistical benchmark (odds ratios, 95% CIs, baseline ROC-AUC and PR-AUC).
-### Machine Learning & Explainability: 
-Compare multivariable logistic regression with tree-based classification models such as gradient boosting (`XGBoost`) to capture non-linear relationships and interactions (e.g., age × BMI × sodium/potassium intake), paired with predictor importance and `SHAP` analysis to interpret global and individual features driving predictions.  
-  
-## Validation Strategy:
-### Temporal Validation: 
-Train models on NHANES 2017–2020 (n = 4,671) and evaluate out-of-time generalization on NHANES 2021–2023 (n = 3,628).
-### Pipeline Testing: 
-Automated `pytest` unit tests verifying zero participant leakage (`SEQN` disjointness), strict exclusion of blood pressure measurements from model input features (zero target leakage), valid physiological/questionnaire value ranges, and proper handling of missingness.  
-### Metrics: 
-ROC-AUC, PR-AUC, F1-score, calibration plots, and subgroup fairness performance (sensitivity/specificity) across age, sex, and race/ethnicity strata.  
-    
-## Timeline:  
-| Week | Date | Course Milestone | Team Deliverable |
-| :--- | :--- | :--- | :--- |
-| **Week 6** | Nov 25 | Project approval | Finalize `README.md`, verify 2017–2023 cohort counts (n = 8,299), add first summary table |
-| **Week 7** | Dec 2 | Requirements due | Complete `requirements.md` in Kiro; freeze cohort, missingness, and feature definitions |
-| **Week 8** | Dec 9 | Design spec due | Complete `design.md`; finalize merged analytic dataset and baseline descriptive Table 1 |
-| **Week 9** | Dec 16 | EDA & task list | Complete EDA and `tasks.md`; run baseline and multivariable logistic regression |
-| **Week 10** | Dec 23 | Tests & draft results | Train/tune XGBoost, run 2021–2023 temporal validation + SHAP + subgroup fairness, pass all `pytest` checks |
-| **Week 11** | Dec 30 | Final submission | Code cleanup, reproducibility check, final report, and AI-use statement on Moodle |
-| **Week 12** | Jan 6/13 | Presentations | Present findings and clinical interpretation |
+## Data download
+
+The pipeline downloads NHANES XPT files automatically on first run and caches them in `data/raw/`. Subsequent runs skip files that are already present. The `data/` directory is excluded from git.
+
+If you prefer to download manually, retrieve the following modules from [CDC NHANES](https://wwwn.cdc.gov/nchs/nhanes/):
+
+| Cycle | Prefix | Modules |
+|---|---|---|
+| 2017–2020 | `P_` | DEMO, BPXO, BPQ, DR1TOT, HIQ, DIQ, BMX, BIOPRO, GHB, HDL, TCHOL |
+| 2021–2023 | `_L` | DEMO, BPXO, BPQ, DR1TOT, HIQ, DIQ, BMX, BIOPRO, GHB, HDL, TCHOL |
+
+Place the `.xpt` files in `data/raw/`.
+
+## Running the pipeline
+
+Run steps in order:
+
+```bash
+# Step 1: Download and merge NHANES modules (all 11 per cycle)
+python src/data_load.py
+
+# Step 2: Build analytic cohort and label outcomes
+python src/cohort.py
+
+# Step 3: Run EDA (missingness summary + Table 1)
+python src/eda.py
+
+# Step 4: Run preprocessing check (temporal split + leakage audit)
+python src/preprocess.py
+
+# Step 5: Train all models (LR tiers 1-3, XGBoost with CV)
+python src/models.py
+
+# Step 6: Evaluate models, generate all outputs (plots, tables, SHAP, fairness)
+python src/evaluate.py
+```
+
+## Running the test suite
+
+```bash
+# Run all tests (must all pass before trusting final results)
+pytest tests/ -v
+
+# Run a specific test
+pytest tests/test_pipeline.py::test_no_bp_leakage -v
+```
+
+## Expected outputs
+
+After a full pipeline run:
+
+**`outputs/tables/`**
+- `missingness_summary.csv`
+- `table1.csv`
+- `logistic_regression_ors.csv`
+- `feature_tier_comparison.csv`
+- `subgroup_fairness.csv`
+- `sensitivity_140_90.csv`
+
+**`outputs/figures/`**
+- `roc_curves.png`, `pr_curves.png`, `calibration_curves.png`
+- `shap_beeswarm.png`, `shap_bar.png`, `shap_waterfall_sample0.png`
+
+## Reproducibility
+
+Random seed 42 is set in `config/features.yaml` and passed to all models and cross-validation splitters.
+
+## Important notes
+
+- `data/` is gitignored — raw NHANES files are never committed to version control.
+- All preprocessing transformers (imputers, scalers, encoders) are fitted exclusively on the 2017–2020 training cycle to prevent leakage.
+- The decision threshold is selected on 2017–2020 out-of-fold predictions using Youden's J statistic, then applied unchanged to the 2021–2023 test cycle.

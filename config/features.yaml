@@ -1,0 +1,110 @@
+# =============================================================================
+# config/features.yaml
+# Single source of truth for feature definitions and pipeline configuration.
+# Maps to: Req 3.1–3.3, Req 11.1, Req 11.3
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Feature tiers
+# Each tier is CUMULATIVE: Tier 2 adds to Tier 1, Tier 3 adds to Tier 2.
+# ---------------------------------------------------------------------------
+feature_tiers:
+
+  # Tier 1 — Sociodemographic + access features
+  # Used in: LR-T1 baseline; Ihenetu et al. comparison (Paper 2)
+  tier1_sociodemographics:
+    - RIDAGEYR      # Age at examination (years)
+    - RIAGENDR      # Gender (1=Male, 2=Female)
+    - RIDRETH3      # Race/ethnicity (6-level)
+    - DMDEDUC2      # Education level (adults ≥20)
+    - INDFMPIR      # Family income-to-poverty ratio
+    - HIQ011        # Covered by health insurance (1=Yes, 2=No)
+
+  # Tier 2 — Adds dietary intake variables (Paper 1 methodology)
+  tier2_adds_dietary:
+    - DR1TSODI               # Sodium intake (mg/day)
+    - DR1TPOTA               # Potassium intake (mg/day)
+    - sodium_to_potassium_ratio  # Engineered: DR1TSODI / DR1TPOTA
+    - DR1TKCAL               # Total energy intake (kcal/day)
+    - DR1TCAFF               # Caffeine intake (mg/day)
+    - DR1TALCO               # Alcohol intake (gm/day)
+
+  # Tier 3 — Adds routine metabolic lab & anthropometric biomarkers
+  tier3_adds_metabolic:
+    # Anthropometric
+    - BMXBMI       # Body mass index (kg/m²)
+    - BMXWAIST     # Waist circumference (cm)
+    # Diabetes / glycaemic
+    - DIQ010       # Diabetes diagnosis (1=Yes, 2=No, 3=Borderline)
+    - LBXGH        # Glycohemoglobin / HbA1c (%)  — leakage flag: pending_eda_verification
+    - LBXGLU       # Fasting serum glucose (mg/dL)
+    # Lipids
+    - LBXTR        # Triglycerides (mg/dL)
+    - LBDHDD       # HDL cholesterol (mg/dL)
+    - LBXTC        # Total cholesterol (mg/dL)
+    # Liver markers
+    - LBXSAL       # Albumin, refrigerated serum (g/dL)
+    - LBDSALSI     # Albumin, refrigerated serum (g/L) — SI unit
+    - LBXSASSI     # Aspartate aminotransferase AST (U/L)
+    - LBXSATSI     # Alanine aminotransferase ALT (U/L)
+    - LBXSGTSI     # Gamma-glutamyl transferase GGT (U/L)
+    # Kidney markers
+    - LBXSCR       # Creatinine, refrigerated serum (mg/dL)
+    - LBDSCASI     # Creatinine, refrigerated serum (µmol/L) — SI unit
+    - LBXSBU       # Blood urea nitrogen (mg/dL)
+    - LBDSBUSI     # Blood urea nitrogen (mmol/L) — SI unit
+
+# ---------------------------------------------------------------------------
+# Leakage prevention
+# Any column whose name starts with one of these prefixes is excluded from
+# all feature matrices before any model is fitted (Req 3.2).
+# ---------------------------------------------------------------------------
+forbidden_prefixes:
+  - BPXO        # All blood pressure examination readings
+  - BPQ         # All blood pressure questionnaire items (incl. BPQ020)
+  - MEAN_SYS    # Derived mean systolic BP
+  - MEAN_DIA    # Derived mean diastolic BP
+  - target_     # Outcome labels
+
+# ---------------------------------------------------------------------------
+# Missing-data handling
+# ---------------------------------------------------------------------------
+missingness_threshold: 0.30   # Features missing in >30% of participants are
+                               # flagged for exclusion (Req 4.3)
+
+# ---------------------------------------------------------------------------
+# Reproducibility
+# ---------------------------------------------------------------------------
+random_state: 42   # Passed to all model constructors and CV splitters (Req 11.3)
+
+# ---------------------------------------------------------------------------
+# Survey weights (Req 5.2)
+# NHANES uses different MEC-exam weights depending on the analysis span.
+# ---------------------------------------------------------------------------
+survey_weights:
+  combined_cycle_weight: WTMECPRP   # 2-year weight, pre-pandemic (2017–2020)
+  single_cycle_weight: WTMEC2YR     # 2-year weight, single cycle (2021–2023)
+
+# ---------------------------------------------------------------------------
+# Open decisions
+# Defaults chosen by the team; EDA (Task 4.2) may revise these before
+# Phase 3 begins.
+# ---------------------------------------------------------------------------
+open_decisions:
+  missingness_strategy: median_mode_imputation
+    # Numeric features → median imputed on training set only.
+    # Categorical features → mode imputed on training set only.
+    # Transformer is fitted on 2017–2020 data and applied unchanged to 2021–2023.
+
+  cycle_specific_features: drop_from_both_cycles
+    # Features not collected in both cycles are dropped from the feature matrix
+    # entirely so that the same column set is used in train and test.
+
+  decision_threshold_rule: maximize_youden_j
+    # Optimal cut-point chosen by maximising Youden J (sensitivity + specificity − 1)
+    # on 2017–2020 out-of-fold predictions only. Applied unchanged to 2021–2023 test.
+
+  diabetes_hba1c_leakage: pending_eda_verification
+    # DIQ010 and LBXGH are retained as candidates but must be reviewed during EDA
+    # (Task 4.2) to confirm they do not proxy hypertension treatment or diagnosis.
+    # If leakage is confirmed, both variables are added to forbidden_prefixes.
