@@ -1,3 +1,5 @@
+> **Full Project Results & Evaluation Report:** See [REPORT.md](REPORT.md)
+
 # Screening for Undiagnosed Hypertension in NHANES 2017–2023
 
 This project builds a machine learning pipeline to identify adults with undiagnosed hypertension (≥130/80 mmHg, self-reported diagnosis absent) using NHANES survey cycles 2017–2023. The pipeline benchmarks Logistic Regression against XGBoost across three feature tiers — sociodemographic only, plus dietary intake, plus routine metabolic labs — and includes SHAP-based explainability and a mandatory subgroup fairness audit across age, sex, and race/ethnicity strata. Models are trained on the 2017–2020 cycle and evaluated on the held-out 2021–2023 cycle to enforce temporal validation.
