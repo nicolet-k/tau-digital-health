@@ -110,3 +110,54 @@ Random seed 42 is set in `config/features.yaml` and passed to all models and cro
 - `data/` is gitignored — raw NHANES files are never committed to version control.
 - All preprocessing transformers (imputers, scalers, encoders) are fitted exclusively on the 2017–2020 training cycle to prevent leakage.
 - The decision threshold is selected on 2017–2020 out-of-fold predictions using Youden's J statistic, then applied unchanged to the 2021–2023 test cycle.
+
+## Results & Discussion
+
+### 1. Feature-Tier Ablation & Model Comparison (2017–2020 CV vs. 2021–2023 Out-of-Time Test)
+To evaluate the incremental value of dietary intake and routine metabolic laboratory biomarkers over sociodemographics alone, models were trained on NHANES 2017–2020 ($n = 4,671$) and evaluated out-of-time on NHANES 2021–2023 ($n = 3,628$; $1,139$ undiagnosed hypertension cases, $31.4\%$ prevalence):
+
+| Model & Feature Tier | Split | ROC-AUC | PR-AUC | F1 | Sensitivity | Specificity | Brier Score |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **LR-T1** (Sociodemographics only) | CV (2017–20) | 0.696 | 0.502 | 0.543 | 0.624 | 0.667 | 0.221 |
+| **LR-T1** (Sociodemographics only) | **Test (2021–23)** | **0.646** | **0.421** | **0.492** | **0.616** | **0.593** | **0.238** |
+| **LR-T2** (+ Dietary intake) | CV (2017–20) | 0.700 | 0.507 | 0.539 | 0.620 | 0.663 | 0.220 |
+| **LR-T2** (+ Dietary intake) | **Test (2021–23)** | **0.651** | **0.431** | **0.492** | **0.608** | **0.606** | **0.235** |
+| **LR-T3** (+ Clinical & metabolic labs) | CV (2017–20) | 0.728 | 0.526 | 0.573 | 0.679 | 0.660 | 0.211 |
+| **LR-T3** (+ Clinical & metabolic labs) | **Test (2021–23)** | **0.696** | **0.480** | **0.530** | **0.654** | **0.628** | **0.221** |
+| **XGB-T3** (Full feature set) | CV (2017–20) | 0.727 | 0.522 | 0.590 | 0.787 | 0.564 | 0.191 |
+| **XGB-T3** (Full feature set) | **Test (2021–23)** | **0.691** | **0.470** | **0.545** | **0.778** | **0.507** | **0.196** |
+
+**Key Findings:**
+* **Value of Metabolic & Clinical Features:** Adding self-reported dietary intake (`LR-T2`) provided only a modest gain over sociodemographics (`+0.005` ROC-AUC on 2021–2023), whereas adding routine clinical and metabolic laboratory biomarkers (`LR-T3`) yielded a substantial improvement (`+0.050` ROC-AUC, from `0.646` to `0.696`, and `+0.059` PR-AUC, from `0.421` to `0.480`).
+* **Logistic Regression vs. XGBoost:** Consistent with Ihenetu et al. (*JMIR*, 2026), overall discrimination (`ROC-AUC` `0.691` vs. `0.696`) was comparable between `XGBoost` and regularized multivariable `Logistic Regression`. However, `XGB-T3` achieved superior probability calibration (`Brier = 0.196` vs. `0.221`) and higher screening sensitivity (`77.8%` vs. `65.4%`) at the expense of lower specificity (`50.7%`), which is an acceptable trade-off for low-cost initial blood pressure screening.
+* **Temporal Generalization:** All models experienced a consistent `~0.03–0.05` ROC-AUC drop when moving from 2017–2020 cross-validation to the post-pandemic 2021–2023 cycle, underscoring the necessity of temporal validation over random train/test splits.
+
+---
+
+### 2. Subgroup Fairness Audit (`XGB-T3` on 2021–2023 Test Cohort, $n = 3,628$)
+All demographic strata met stability thresholds ($n \ge 211$, $n_{\text{positive}} \ge 55$):
+
+| Dimension | Subgroup | $N$ | Positive Cases | Sensitivity (Recall) | False Negative Rate (FNR) | Positive Prediction Rate (PPR) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **Age Group** | 20–39 | 1,328 | 273 | **38.8%** | **61.2%** | 17.1% |
+| **Age Group** | 40–59 | 1,094 | 364 | **79.1%** | **20.9%** | 64.9% |
+| **Age Group** | 60+ | 1,206 | 502 | **98.0%** | **2.0%** | 97.5% |
+| **Sex** | Female | 2,030 | 553 | **74.0%** | **26.0%** | 50.8% |
+| **Sex** | Male | 1,598 | 586 | **81.4%** | **18.6%** | 67.7% |
+| **Race/Ethnicity** | Mexican American | 271 | 74 | **67.6%** | **32.4%** | 45.0% |
+| **Race/Ethnicity** | Non-Hispanic Asian | 211 | 55 | **74.5%** | **25.5%** | 47.4% |
+| **Race/Ethnicity** | Non-Hispanic Black | 348 | 127 | **75.6%** | **24.4%** | 58.6% |
+| **Race/Ethnicity** | Other/Multi-Racial | 230 | 73 | **78.1%** | **21.9%** | 56.5% |
+| **Race/Ethnicity** | Non-Hispanic White | 2,187 | 711 | **79.2%** | **20.8%** | 62.5% |
+| **Race/Ethnicity** | Other Hispanic | 381 | 99 | **79.8%** | **20.2%** | 49.9% |
+
+**Clinical & Equity Implications:**
+* **Severe Age-Group Disparity:** Mirroring the UK NHS case-finding audit by Ihenetu et al. (2026), our model is strongly driven by age—flagging `97.5%` of adults aged `60+` (`98.0%` sensitivity) while missing `61.2%` of undiagnosed cases among younger adults aged `20–39` (`38.8%` sensitivity). Deploying a single global probability threshold would systematically under-screen younger adults; future clinical implementations should apply **age-stratified thresholds**.
+* **Sex & Racial/Ethnic Gaps:** Sensitivity was `7.4` percentage points lower in females than males (`74.0%` vs. `81.4%`) and lowest among Mexican American adults (`67.6%` sensitivity, `32.4%` FNR), highlighting the importance of subgroup monitoring before clinical deployment.
+
+---
+
+## AI-Use Statement (Transparency, Accountability & Ownership)
+In accordance with course guidelines on responsible AI usage:
+* **Tools Used:** Kiro (spec-driven IDE agent) and LLM assistants (Gemini) were used to structure the specification files (`requirements.md`, `design.md`, `tasks.md`), generate modular Python scripts (`src/`), draft initial `pytest` validation suites (`tests/test_pipeline.py`), and assist with troubleshooting environment/dependency issues.
+* **Human Verification & Accountability:** All clinical definitions, feature exclusions (preventing blood pressure leakage), literature citations (`PMC10710553` and `PMC13577441`), pipeline executions, physiological range bounds in `pytest` (e.g., adjusting `LBXGH` lower bound to `2.0%` after inspecting real NHANES laboratory distributions), and final output tables/figures were independently reviewed, executed, and verified by the team members. All team members understand the pipeline architecture, code logic, and empirical findings presented in this repository.
