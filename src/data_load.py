@@ -43,8 +43,8 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
 
 # CDC base URLs per cycle (filenames on the server use uppercase .XPT)
 CDC_BASE_URLS: dict[str, str] = {
-    "2017-2020": "https://wwwn.cdc.gov/Nchs/Nhanes/2017-2020/{filename}",
-    "2021-2023": "https://wwwn.cdc.gov/Nchs/Nhanes/2021-2023/{filename}",
+    "2017-2020": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/{filename}",
+    "2021-2023": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/{filename}",
 }
 
 # Module → local filename mapping (lowercase .xpt, as stored on disk)
