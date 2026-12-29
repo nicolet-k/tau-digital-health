@@ -211,7 +211,7 @@ def plot_roc_pr_curves(
     ax_roc.set_ylim([0.0, 1.0])
 
     roc_path = out_dir / "roc_curves.png"
-    fig_roc.savefig(roc_path, bbox_inches="tight", dpi=150)
+    fig_roc.savefig(roc_path, bbox_inches="tight", dpi=300)
     plt.close(fig_roc)
     logger.info("Saved ROC curves to %s", roc_path)
 
@@ -233,7 +233,7 @@ def plot_roc_pr_curves(
     ax_pr.set_ylim([0.0, 1.0])
 
     pr_path = out_dir / "pr_curves.png"
-    fig_pr.savefig(pr_path, bbox_inches="tight", dpi=150)
+    fig_pr.savefig(pr_path, bbox_inches="tight", dpi=300)
     plt.close(fig_pr)
     logger.info("Saved PR curves to %s", pr_path)
 
@@ -284,7 +284,7 @@ def plot_calibration(
     ax.set_ylim([0.0, 1.0])
 
     cal_path = out_dir / "calibration_curves.png"
-    fig.savefig(cal_path, bbox_inches="tight", dpi=150)
+    fig.savefig(cal_path, bbox_inches="tight", dpi=300)
     plt.close(fig)
     logger.info("Saved calibration curves to %s", cal_path)
 
@@ -341,7 +341,7 @@ def shap_analysis(
     shap.plots.beeswarm(shap_explanation, max_display=20, show=False)
     fig_bee = plt.gcf()
     bee_path = out_dir / "shap_beeswarm.png"
-    fig_bee.savefig(bee_path, bbox_inches="tight", dpi=150)
+    fig_bee.savefig(bee_path, bbox_inches="tight", dpi=300)
     plt.close(fig_bee)
     logger.info("Saved SHAP beeswarm plot to %s", bee_path)
 
@@ -349,7 +349,7 @@ def shap_analysis(
     shap.plots.bar(shap_explanation, max_display=20, show=False)
     fig_bar = plt.gcf()
     bar_path = out_dir / "shap_bar.png"
-    fig_bar.savefig(bar_path, bbox_inches="tight", dpi=150)
+    fig_bar.savefig(bar_path, bbox_inches="tight", dpi=300)
     plt.close(fig_bar)
     logger.info("Saved SHAP bar plot to %s", bar_path)
 
@@ -357,7 +357,7 @@ def shap_analysis(
     shap.plots.waterfall(shap_explanation[0], show=False)
     fig_wf = plt.gcf()
     wf_path = out_dir / "shap_waterfall_sample0.png"
-    fig_wf.savefig(wf_path, bbox_inches="tight", dpi=150)
+    fig_wf.savefig(wf_path, bbox_inches="tight", dpi=300)
     plt.close(fig_wf)
     logger.info("Saved SHAP waterfall (sample 0) to %s", wf_path)
 
