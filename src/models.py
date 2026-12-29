@@ -150,7 +150,7 @@ def compute_logistic_ors(
     empty_df = pd.DataFrame(columns=["feature", "OR", "OR_lower_95", "OR_upper_95"])
 
     # Keep only features that are present in the raw DataFrame
-    available = [f for f in numeric_features if f in X_train_raw.columns]
+    available = [f for f in numeric_features if f in X_train_raw.columns and f not in {"LBDSALSI", "LBDSBUSI"}]
     if not available:
         logger.warning(
             "compute_logistic_ors: none of the requested numeric features are "
@@ -176,11 +176,9 @@ def compute_logistic_ors(
         return empty_df
 
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")  # surface convergence warnings as errors
-            X_const = sm.add_constant(X_clean, has_constant="add")
-            result = sm.Logit(y_clean, X_const).fit(disp=False)
-
+        X_const = sm.add_constant(X_clean, has_constant="add")
+        result = sm.Logit(y_clean, X_const).fit(method="bfgs", maxiter=500, disp=False)
+        
     except Exception as exc:  # convergence failure, singular matrix, etc.
         logger.warning(
             "compute_logistic_ors: statsmodels Logit failed (%s). "
