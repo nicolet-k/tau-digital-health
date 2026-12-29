@@ -2,7 +2,11 @@
 Out-of-time evaluation, feature-tier comparison, SHAP analysis, and subgroup
 fairness audit for the NHANES undiagnosed-hypertension study.
 
-Maps to: Req 2.4, Req 7.3–7.4, Req 8.3, Req 9.1–9.4 (Tasks 8.1–8.5)
+All models use the same decision-threshold rule (Youden's J on out-of-fold
+training predictions). Metrics are reported with 95% percentile bootstrap
+confidence intervals (participants resampled with replacement).
+
+Maps to: Req 2.4, Req 7.3-7.4, Req 8.3, Req 9.1-9.4 (Tasks 8.1-8.5)
 """
 
 from __future__ import annotations
@@ -32,29 +36,16 @@ from sklearn.metrics import (
     roc_curve,
 )
 
-# ---------------------------------------------------------------------------
-# Path setup — allow `from preprocess import ...` / `from models import ...`
-# when this module is run as a script from any working directory.
-# ---------------------------------------------------------------------------
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from models import (  # noqa: E402
     cross_val_auc,
-    export_logistic_ors,
-    compute_logistic_ors,
     select_threshold,
     train_logistic_tier,
     train_xgboost,
 )
-from preprocess import (  # noqa: E402
-    get_feature_names_out,
-    prepare_tier,
-    temporal_split,
-)
+from preprocess import prepare_tier, temporal_split  # noqa: E402
 
-# ---------------------------------------------------------------------------
-# Logging
-# ---------------------------------------------------------------------------
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s  %(levelname)-8s  %(message)s",
@@ -62,62 +53,87 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Project root
-# ---------------------------------------------------------------------------
 PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
 
+METRICS = ["roc_auc", "pr_auc", "f1", "sensitivity", "specificity", "brier"]
+CI_COLS = [f"{m}_{s}" for m in METRICS for s in ("lo", "hi")]
+N_BOOT = 1000
+SEED = 42
+DPI = 300
+
 
 # ===========================================================================
-# Core evaluation
+# Metrics and bootstrap confidence intervals
 # ===========================================================================
 
 
-def evaluate_model(
-    model: Any,
-    X: np.ndarray,
-    y: np.ndarray,
-    threshold: float,
-) -> dict[str, float]:
-    """Compute a full set of binary classification metrics.
+def _specificity_from_arrays(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    """Return TN / (TN + FP), or NaN if the denominator is zero."""
+    tn, fp, _, _ = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+    return float(tn / (tn + fp)) if (tn + fp) > 0 else float("nan")
 
-    Parameters
-    ----------
-    model:
-        Fitted sklearn-compatible estimator exposing ``predict_proba``.
-    X:
-        Feature matrix (pre-processed).
-    y:
-        True binary labels (0 / 1).
-    threshold:
-        Decision threshold applied to positive-class probability.
 
-    Returns
-    -------
-    dict with keys: ``roc_auc``, ``pr_auc``, ``f1``, ``sensitivity``,
-    ``specificity``, ``brier``.
-    """
-    proba = model.predict_proba(X)[:, 1]
+def metrics_from_proba(y: np.ndarray, proba: np.ndarray, threshold: float) -> dict[str, float]:
+    """All binary classification metrics from predicted probabilities."""
     y_pred = (proba >= threshold).astype(int)
-
-    roc_auc = float(roc_auc_score(y, proba))
-    pr_auc = float(average_precision_score(y, proba))
-    f1 = float(f1_score(y, y_pred, zero_division=0))
-    sensitivity = float(recall_score(y, y_pred, zero_division=0))
-    brier = float(brier_score_loss(y, proba))
-
-    cm = confusion_matrix(y, y_pred)
-    tn, fp = int(cm[0, 0]), int(cm[0, 1])
-    specificity = tn / (tn + fp) if (tn + fp) > 0 else float("nan")
-
     return {
-        "roc_auc": roc_auc,
-        "pr_auc": pr_auc,
-        "f1": f1,
-        "sensitivity": sensitivity,
-        "specificity": specificity,
-        "brier": brier,
+        "roc_auc": float(roc_auc_score(y, proba)),
+        "pr_auc": float(average_precision_score(y, proba)),
+        "f1": float(f1_score(y, y_pred, zero_division=0)),
+        "sensitivity": float(recall_score(y, y_pred, zero_division=0)),
+        "specificity": _specificity_from_arrays(y, y_pred),
+        "brier": float(brier_score_loss(y, proba)),
     }
+
+
+def _bootstrap_indices(y: np.ndarray):
+    """Yield N_BOOT resamples (with replacement) that contain both classes."""
+    rng = np.random.default_rng(SEED)
+    done = 0
+    while done < N_BOOT:
+        idx = rng.integers(0, len(y), len(y))
+        if y[idx].min() == y[idx].max():
+            continue
+        done += 1
+        yield idx
+
+
+def metrics_with_ci(y: np.ndarray, proba: np.ndarray, threshold: float) -> dict[str, float]:
+    """Point estimates plus ``<metric>_lo`` / ``<metric>_hi`` (95% CI).
+
+    The threshold is held fixed: it was chosen on training data.
+    """
+    y, proba = np.asarray(y), np.asarray(proba)
+    out = metrics_from_proba(y, proba, threshold)
+    samples = [metrics_from_proba(y[i], proba[i], threshold) for i in _bootstrap_indices(y)]
+    for m in METRICS:
+        lo, hi = np.percentile([s[m] for s in samples], [2.5, 97.5])
+        out[f"{m}_lo"], out[f"{m}_hi"] = float(lo), float(hi)
+    out["threshold"] = float(threshold)
+    return out
+
+
+def evaluate_model(model: Any, X: np.ndarray, y: np.ndarray, threshold: float) -> dict[str, float]:
+    """Metrics (without CIs) for a fitted estimator at *threshold*."""
+    return metrics_from_proba(np.asarray(y), model.predict_proba(X)[:, 1], threshold)
+
+
+def auc_differences(tier_results: dict[str, dict[str, Any]], out_dir: Path) -> pd.DataFrame:
+    """Paired bootstrap CI for test-set differences in ROC-AUC and PR-AUC."""
+    pairs = [("LR-T2", "LR-T1"), ("LR-T3", "LR-T2"), ("LR-T3", "LR-T1"), ("XGB-T3", "LR-T3")]
+    rows = []
+    for a, b in pairs:
+        y = np.asarray(tier_results[a]["test_true"])
+        pa, pb = tier_results[a]["test_proba"], tier_results[b]["test_proba"]
+        for name, fn in (("roc_auc", roc_auc_score), ("pr_auc", average_precision_score)):
+            diffs = [fn(y[i], pa[i]) - fn(y[i], pb[i]) for i in _bootstrap_indices(y)]
+            lo, hi = np.percentile(diffs, [2.5, 97.5])
+            rows.append({"comparison": f"{a} minus {b}", "metric": name,
+                         "difference": fn(y, pa) - fn(y, pb), "lo": lo, "hi": hi})
+    df = pd.DataFrame(rows)
+    df.to_csv(out_dir / "auc_differences.csv", index=False)
+    logger.info("AUC differences:\n%s", df.to_string(index=False))
+    return df
 
 
 # ===========================================================================
@@ -125,173 +141,69 @@ def evaluate_model(
 # ===========================================================================
 
 
-def feature_tier_comparison(
-    tier_results: dict[str, dict[str, Any]],
-    out_dir: Path,
-) -> pd.DataFrame:
-    """Build a tidy comparison table across model / split combinations.
-
-    Parameters
-    ----------
-    tier_results:
-        Keyed by model label (e.g. ``"LR-T1"``, ``"XGB-T3"``).  Each value
-        must have sub-keys ``"cv"`` and ``"test"``, each holding a metrics
-        dict returned by :func:`evaluate_model`.
-    out_dir:
-        Directory where ``feature_tier_comparison.csv`` is saved.
-
-    Returns
-    -------
-    pd.DataFrame
-        Columns: ``model``, ``split``, ``roc_auc``, ``pr_auc``, ``f1``,
-        ``sensitivity``, ``specificity``, ``brier``.
-    """
-    metric_cols = ["roc_auc", "pr_auc", "f1", "sensitivity", "specificity", "brier"]
-    rows: list[dict[str, Any]] = []
-
-    for model_label, splits in tier_results.items():
-        for split_name in ("cv", "test"):
-            if split_name not in splits:
-                continue
-            metrics = splits[split_name]
-            row: dict[str, Any] = {"model": model_label, "split": split_name}
-            for col in metric_cols:
-                row[col] = metrics.get(col, float("nan"))
-            rows.append(row)
-
-    df = pd.DataFrame(rows, columns=["model", "split"] + metric_cols)
-
+def feature_tier_comparison(tier_results: dict[str, dict[str, Any]], out_dir: Path) -> pd.DataFrame:
+    """Save one row per model and split, with metrics, CIs and threshold."""
+    cols = ["model", "split", "threshold"] + METRICS + CI_COLS
+    rows = []
+    for label, splits in tier_results.items():
+        for split in ("cv", "test"):
+            if split in splits:
+                rows.append({"model": label, "split": split, **splits[split]})
+    df = pd.DataFrame(rows).reindex(columns=cols)
     out_dir.mkdir(parents=True, exist_ok=True)
-    csv_path = out_dir / "feature_tier_comparison.csv"
-    df.to_csv(csv_path, index=False)
-    logger.info("Saved feature tier comparison to %s", csv_path)
+    df.to_csv(out_dir / "feature_tier_comparison.csv", index=False)
+    logger.info("Feature tier comparison:\n%s", df.round(3).to_string(index=False))
     return df
 
 
 # ===========================================================================
-# ROC / PR curve plots
+# Plots
 # ===========================================================================
 
 
-def plot_roc_pr_curves(
-    tier_results: dict[str, dict[str, Any]],
-    out_dir: Path,
-) -> None:
-    """Overlay ROC and PR curves for all models and save to *out_dir*.
-
-    Each entry in *tier_results* must have ``"test_proba"`` (1-D array of
-    positive-class probabilities) and ``"test_true"`` (1-D array of true
-    binary labels) in addition to the ``"cv"`` / ``"test"`` metric dicts.
-
-    Parameters
-    ----------
-    tier_results:
-        See :func:`feature_tier_comparison`.
-    out_dir:
-        Directory where ``roc_curves.png`` and ``pr_curves.png`` are saved.
-    """
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    # --- ROC ---
-    fig_roc, ax_roc = plt.subplots(figsize=(7, 6))
-    ax_roc.plot([0, 1], [0, 1], "k--", linewidth=0.8, label="Random (AUC = 0.50)")
-
-    for label, entry in tier_results.items():
-        y_true = np.asarray(entry["test_true"])
-        proba = np.asarray(entry["test_proba"])
-        auc = float(roc_auc_score(y_true, proba))
-        fpr, tpr, _ = roc_curve(y_true, proba)
-        ax_roc.plot(fpr, tpr, linewidth=1.5, label=f"{label} (AUC={auc:.3f})")
-
-    ax_roc.set_xlabel("False Positive Rate")
-    ax_roc.set_ylabel("True Positive Rate")
-    ax_roc.set_title("ROC Curves — All Models (Test Cycle 2021–2023)")
-    ax_roc.legend(fontsize=8)
-    ax_roc.set_xlim([0.0, 1.0])
-    ax_roc.set_ylim([0.0, 1.0])
-
-    roc_path = out_dir / "roc_curves.png"
-    fig_roc.savefig(roc_path, bbox_inches="tight", dpi=300)
-    plt.close(fig_roc)
-    logger.info("Saved ROC curves to %s", roc_path)
-
-    # --- Precision-Recall ---
-    fig_pr, ax_pr = plt.subplots(figsize=(7, 6))
-
-    for label, entry in tier_results.items():
-        y_true = np.asarray(entry["test_true"])
-        proba = np.asarray(entry["test_proba"])
-        ap = float(average_precision_score(y_true, proba))
-        precision, recall, _ = precision_recall_curve(y_true, proba)
-        ax_pr.plot(recall, precision, linewidth=1.5, label=f"{label} (AP={ap:.3f})")
-
-    ax_pr.set_xlabel("Recall")
-    ax_pr.set_ylabel("Precision")
-    ax_pr.set_title("Precision-Recall Curves — All Models (Test Cycle 2021–2023)")
-    ax_pr.legend(fontsize=8)
-    ax_pr.set_xlim([0.0, 1.0])
-    ax_pr.set_ylim([0.0, 1.0])
-
-    pr_path = out_dir / "pr_curves.png"
-    fig_pr.savefig(pr_path, bbox_inches="tight", dpi=300)
-    plt.close(fig_pr)
-    logger.info("Saved PR curves to %s", pr_path)
-
-
-# ===========================================================================
-# Calibration plot
-# ===========================================================================
-
-
-def plot_calibration(
-    tier_results: dict[str, dict[str, Any]],
-    out_dir: Path,
-) -> None:
-    """Overlay calibration curves for all models and save to *out_dir*.
-
-    Parameters
-    ----------
-    tier_results:
-        Each entry must contain ``"test_proba"`` and ``"test_true"``.
-    out_dir:
-        Directory where ``calibration_curves.png`` is saved.
-    """
+def plot_roc_pr_curves(tier_results: dict[str, dict[str, Any]], out_dir: Path) -> None:
+    """Overlay test-set ROC and PR curves for all models."""
     out_dir.mkdir(parents=True, exist_ok=True)
 
     fig, ax = plt.subplots(figsize=(7, 6))
-    ax.plot([0, 1], [0, 1], "k--", linewidth=0.8, label="Perfect calibration")
-
-    for label, entry in tier_results.items():
-        y_true = np.asarray(entry["test_true"])
-        proba = np.asarray(entry["test_proba"])
-        fraction_of_positives, mean_predicted_value = calibration_curve(
-            y_true, proba, n_bins=10
-        )
-        ax.plot(
-            mean_predicted_value,
-            fraction_of_positives,
-            marker="o",
-            markersize=4,
-            linewidth=1.5,
-            label=label,
-        )
-
-    ax.set_xlabel("Mean Predicted Probability")
-    ax.set_ylabel("Fraction of Positives")
-    ax.set_title("Calibration Curves — All Models (Test Cycle 2021–2023)")
+    ax.plot([0, 1], [0, 1], "k--", linewidth=0.8, label="Random (AUC = 0.50)")
+    for label, e in tier_results.items():
+        fpr, tpr, _ = roc_curve(e["test_true"], e["test_proba"])
+        auc = roc_auc_score(e["test_true"], e["test_proba"])
+        ax.plot(fpr, tpr, linewidth=1.5, label=f"{label} (AUC={auc:.3f})")
+    ax.set(xlabel="False Positive Rate", ylabel="True Positive Rate",
+           title="ROC Curves — All Models (Test Cycle 2021–2023)", xlim=(0, 1), ylim=(0, 1))
     ax.legend(fontsize=8)
-    ax.set_xlim([0.0, 1.0])
-    ax.set_ylim([0.0, 1.0])
-
-    cal_path = out_dir / "calibration_curves.png"
-    fig.savefig(cal_path, bbox_inches="tight", dpi=300)
+    fig.savefig(out_dir / "roc_curves.png", bbox_inches="tight", dpi=DPI)
     plt.close(fig)
-    logger.info("Saved calibration curves to %s", cal_path)
+
+    fig, ax = plt.subplots(figsize=(7, 6))
+    for label, e in tier_results.items():
+        precision, recall, _ = precision_recall_curve(e["test_true"], e["test_proba"])
+        ap = average_precision_score(e["test_true"], e["test_proba"])
+        ax.plot(recall, precision, linewidth=1.5, label=f"{label} (AP={ap:.3f})")
+    ax.set(xlabel="Recall", ylabel="Precision",
+           title="Precision-Recall Curves — All Models (Test Cycle 2021–2023)",
+           xlim=(0, 1), ylim=(0, 1))
+    ax.legend(fontsize=8)
+    fig.savefig(out_dir / "pr_curves.png", bbox_inches="tight", dpi=DPI)
+    plt.close(fig)
 
 
-# ===========================================================================
-# SHAP analysis
-# ===========================================================================
+def plot_calibration(tier_results: dict[str, dict[str, Any]], out_dir: Path) -> None:
+    """Overlay test-set calibration curves for all models."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fig, ax = plt.subplots(figsize=(7, 6))
+    ax.plot([0, 1], [0, 1], "k--", linewidth=0.8, label="Perfect calibration")
+    for label, e in tier_results.items():
+        frac, mean_pred = calibration_curve(e["test_true"], e["test_proba"], n_bins=10)
+        ax.plot(mean_pred, frac, marker="o", markersize=4, linewidth=1.5, label=label)
+    ax.set(xlabel="Mean Predicted Probability", ylabel="Fraction of Positives",
+           title="Calibration Curves — All Models (Test Cycle 2021–2023)",
+           xlim=(0, 1), ylim=(0, 1))
+    ax.legend(fontsize=8)
+    fig.savefig(out_dir / "calibration_curves.png", bbox_inches="tight", dpi=DPI)
+    plt.close(fig)
 
 
 def shap_analysis(
@@ -301,65 +213,26 @@ def shap_analysis(
     features_cfg: dict[str, Any],
     out_dir: Path,
 ) -> None:
-    """Compute SHAP values and save global + individual explanation plots.
-
-    Produces three figures:
-    - ``shap_beeswarm.png`` — global beeswarm plot (top-20 features).
-    - ``shap_bar.png``       — global bar chart (top-20 features).
-    - ``shap_waterfall_sample0.png`` — individual waterfall for the first
-      test sample.
-
-    Parameters
-    ----------
-    xgb_model:
-        Fitted ``XGBClassifier``.
-    X_test:
-        Transformed test feature matrix (NumPy array).
-    feature_names_out:
-        Post-OHE feature names matching the columns of *X_test*.
-    features_cfg:
-        Parsed ``config/features.yaml`` dict (not currently used for plot
-        grouping but kept for future tier-colour annotations).
-    out_dir:
-        Directory where SHAP figures are written.
-    """
+    """Save SHAP beeswarm, bar and one individual waterfall plot."""
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    logger.info("Computing SHAP TreeExplainer values on %d test samples …", len(X_test))
-    explainer = shap.TreeExplainer(xgb_model)
-    raw_explanation = explainer(X_test)
-
-    # Build a named Explanation so plots show human-readable feature names.
-    shap_explanation = shap.Explanation(
-        values=raw_explanation.values,
-        base_values=raw_explanation.base_values,
+    logger.info("Computing SHAP values on %d test samples", len(X_test))
+    raw = shap.TreeExplainer(xgb_model)(X_test)
+    expl = shap.Explanation(
+        values=raw.values,
+        base_values=raw.base_values,
         data=X_test,
         feature_names=feature_names_out,
     )
-
-    # --- Beeswarm ---
-    shap.plots.beeswarm(shap_explanation, max_display=20, show=False)
-    fig_bee = plt.gcf()
-    bee_path = out_dir / "shap_beeswarm.png"
-    fig_bee.savefig(bee_path, bbox_inches="tight", dpi=300)
-    plt.close(fig_bee)
-    logger.info("Saved SHAP beeswarm plot to %s", bee_path)
-
-    # --- Bar ---
-    shap.plots.bar(shap_explanation, max_display=20, show=False)
-    fig_bar = plt.gcf()
-    bar_path = out_dir / "shap_bar.png"
-    fig_bar.savefig(bar_path, bbox_inches="tight", dpi=300)
-    plt.close(fig_bar)
-    logger.info("Saved SHAP bar plot to %s", bar_path)
-
-    # --- Waterfall for sample 0 ---
-    shap.plots.waterfall(shap_explanation[0], show=False)
-    fig_wf = plt.gcf()
-    wf_path = out_dir / "shap_waterfall_sample0.png"
-    fig_wf.savefig(wf_path, bbox_inches="tight", dpi=300)
-    plt.close(fig_wf)
-    logger.info("Saved SHAP waterfall (sample 0) to %s", wf_path)
+    plots = [
+        ("shap_beeswarm.png", lambda: shap.plots.beeswarm(expl, max_display=20, show=False)),
+        ("shap_bar.png", lambda: shap.plots.bar(expl, max_display=20, show=False)),
+        ("shap_waterfall_sample0.png", lambda: shap.plots.waterfall(expl[0], show=False)),
+    ]
+    for name, draw in plots:
+        draw()
+        fig = plt.gcf()
+        fig.savefig(out_dir / name, bbox_inches="tight", dpi=DPI)
+        plt.close(fig)
 
 
 # ===========================================================================
@@ -375,62 +248,17 @@ def subgroup_fairness_audit(
     threshold: float,
     out_dir: Path,
 ) -> pd.DataFrame:
-    """Compute sensitivity, FNR, and PPR for pre-defined demographic subgroups.
+    """Sensitivity, specificity (with 95% CIs), FNR and PPR by subgroup.
 
-    Subgroup dimensions
-    -------------------
-    - **age_group**: RIDAGEYR < 40 → "20-39", < 60 → "40-59", else "60+"
-    - **sex**: RIAGENDR == 1.0 → "Male", else "Female"
-    - **race_ethnicity**: RIDRETH3 mapped to named categories
-
-    Stability criterion: ``n >= 50`` and ``n_positive >= 10``.  Unstable
-    subgroups receive NaN metrics and a WARNING is logged.
-
-    Parameters
-    ----------
-    model:
-        Fitted estimator exposing ``predict_proba``.
-    X_test:
-        Transformed test feature matrix aligned with *df_test* rows.
-    y_test:
-        True binary labels (1-D array).
-    df_test:
-        Raw test DataFrame (must contain ``RIDAGEYR``, ``RIAGENDR``,
-        ``RIDRETH3``).
-    threshold:
-        Decision threshold.
-    out_dir:
-        Directory where ``subgroup_fairness.csv`` is saved.
-
-    Returns
-    -------
-    pd.DataFrame
-        Columns: ``subgroup_dimension``, ``subgroup_value``, ``n``,
-        ``n_positive``, ``stable``, ``sensitivity``, ``fnr``, ``ppr``.
+    A subgroup is stable if n >= 50 with at least 10 positives and 10
+    negatives; otherwise its metrics are NaN.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    proba = model.predict_proba(X_test)[:, 1]
-    y_pred = (proba >= threshold).astype(int)
     y_true = np.asarray(y_test, dtype=int)
+    y_pred = (model.predict_proba(X_test)[:, 1] >= threshold).astype(int)
+    df = df_test.reset_index(drop=True)
 
-    # Reset index so positional alignment with X_test is safe.
-    df_reset = df_test.reset_index(drop=True)
-
-    # --- Age group labelling ---
-    age_series = df_reset["RIDAGEYR"]
-    age_groups: pd.Series = pd.cut(
-        age_series,
-        bins=[0, 39, 59, np.inf],
-        labels=["20-39", "40-59", "60+"],
-        right=True,
-    ).astype(str)
-
-    # --- Sex labelling ---
-    sex_series = df_reset["RIAGENDR"].map({1.0: "Male", 2.0: "Female"}).fillna("Female")
-
-    # --- Race/ethnicity labelling ---
-    race_map: dict[float, str] = {
+    race_map = {
         1.0: "Mexican American",
         2.0: "Other Hispanic",
         3.0: "Non-Hispanic White",
@@ -438,99 +266,82 @@ def subgroup_fairness_audit(
         6.0: "Non-Hispanic Asian",
         7.0: "Other/Multi",
     }
-    race_series = df_reset["RIDRETH3"].map(race_map).fillna("Unknown")
-
-    dimensions: dict[str, pd.Series] = {
-        "age_group": age_groups,
-        "sex": sex_series,
-        "race_ethnicity": race_series,
+    dimensions = {
+        "age_group": pd.cut(df["RIDAGEYR"], bins=[0, 39, 59, np.inf],
+                            labels=["20-39", "40-59", "60+"]).astype(str),
+        "sex": df["RIAGENDR"].map({1.0: "Male", 2.0: "Female"}).fillna("Female"),
+        "race_ethnicity": df["RIDRETH3"].map(race_map).fillna("Unknown"),
     }
 
-    rows: list[dict[str, Any]] = []
-
-    for dim_name, label_series in dimensions.items():
-        for subgroup_val in sorted(label_series.unique()):
-            mask = (label_series == subgroup_val).values
-
-            n = int(mask.sum())
-            n_positive = int(y_true[mask].sum())
-            stable = bool(n >= 50 and n_positive >= 10)
-
+    rows = []
+    for dim, labels in dimensions.items():
+        for value in sorted(labels.unique()):
+            mask = (labels == value).values
+            yt, yp = y_true[mask], y_pred[mask]
+            n, n_pos = int(mask.sum()), int(yt.sum())
+            stable = n >= 50 and n_pos >= 10 and (n - n_pos) >= 10
+            row: dict[str, Any] = {
+                "subgroup_dimension": dim, "subgroup_value": value,
+                "n": n, "n_positive": n_pos, "stable": stable,
+            }
             if stable:
-                sensitivity = float(recall_score(y_true[mask], y_pred[mask], zero_division=0))
-                fnr = 1.0 - sensitivity
-                ppr = float(y_pred[mask].mean())
+                sens = float(yp[yt == 1].mean())
+                spec = float(1 - yp[yt == 0].mean())
+                row.update(sensitivity=sens, specificity=spec, fnr=1 - sens, ppr=float(yp.mean()))
+                boot = []
+                for i in _bootstrap_indices(yt):
+                    boot.append((yp[i][yt[i] == 1].mean(), 1 - yp[i][yt[i] == 0].mean()))
+                lo, hi = np.percentile(boot, [2.5, 97.5], axis=0)
+                row.update(sensitivity_lo=lo[0], sensitivity_hi=hi[0],
+                           specificity_lo=lo[1], specificity_hi=hi[1])
             else:
-                sensitivity = float("nan")
-                fnr = float("nan")
-                ppr = float("nan")
-                logger.warning(
-                    "Subgroup '%s / %s' is unstable (n=%d, n_pos=%d) — "
-                    "metrics set to NaN.",
-                    dim_name,
-                    subgroup_val,
-                    n,
-                    n_positive,
-                )
+                logger.warning("Subgroup %s / %s is unstable (n=%d, n_pos=%d)", dim, value, n, n_pos)
+            rows.append(row)
 
-            rows.append(
-                {
-                    "subgroup_dimension": dim_name,
-                    "subgroup_value": subgroup_val,
-                    "n": n,
-                    "n_positive": n_positive,
-                    "stable": stable,
-                    "sensitivity": sensitivity,
-                    "fnr": fnr,
-                    "ppr": ppr,
-                }
-            )
+    cols = ["subgroup_dimension", "subgroup_value", "n", "n_positive", "stable",
+            "sensitivity", "sensitivity_lo", "sensitivity_hi",
+            "specificity", "specificity_lo", "specificity_hi", "fnr", "ppr"]
+    audit = pd.DataFrame(rows).reindex(columns=cols)
+    audit.to_csv(out_dir / "subgroup_fairness.csv", index=False)
+    logger.info("Subgroup audit:\n%s", audit.round(3).to_string(index=False))
+    return audit
 
-    df_audit = pd.DataFrame(
-        rows,
-        columns=[
-            "subgroup_dimension",
-            "subgroup_value",
-            "n",
-            "n_positive",
-            "stable",
-            "sensitivity",
-            "fnr",
-            "ppr",
-        ],
-    )
 
-    # --- FNR disparity log between youngest and oldest age groups ---
-    age_rows = df_audit[df_audit["subgroup_dimension"] == "age_group"]
-    fnr_young = age_rows.loc[age_rows["subgroup_value"] == "20-39", "fnr"]
-    fnr_old = age_rows.loc[age_rows["subgroup_value"] == "60+", "fnr"]
+# ===========================================================================
+# Training + evaluation of one model
+# ===========================================================================
 
-    fnr_young_val = fnr_young.iloc[0] if not fnr_young.empty else float("nan")
-    fnr_old_val = fnr_old.iloc[0] if not fnr_old.empty else float("nan")
 
-    if not (np.isnan(fnr_young_val) or np.isnan(fnr_old_val)):
-        logger.warning(
-            "FNR disparity — age 20–39: %.3f vs age 60+: %.3f (Δ=%.3f). "
-            "Inspect for under-prediction of younger adults (cf. Ihenetu et al.).",
-            fnr_young_val,
-            fnr_old_val,
-            fnr_young_val - fnr_old_val,
+def _fit_and_score(
+    kind: str,
+    tier_data: dict[str, Any],
+    y_train: np.ndarray,
+    y_test: np.ndarray,
+    groups: np.ndarray,
+    cfg: dict[str, Any],
+    tier: int,
+) -> tuple[Any, dict[str, Any]]:
+    """Fit LR or XGBoost; pick the threshold on training OOF predictions."""
+    if kind == "lr":
+        model = train_logistic_tier(
+            tier_data["X_train"], y_train, tier_data["feature_names_out"],
+            tier=tier, random_state=int(cfg.get("random_state", SEED)),
         )
+        cv = cross_val_auc(model, tier_data["X_train"], y_train, groups)
+        oof_true, oof_proba = cv["oof_true"], cv["oof_proba"]
+        threshold = select_threshold(oof_proba, oof_true)
     else:
-        logger.warning(
-            "FNR comparison between age groups 20-39 and 60+ could not be computed "
-            "(one or both subgroups are unstable or absent)."
-        )
+        model, info = train_xgboost(tier_data["X_train"], y_train, groups, cfg)
+        oof_true, oof_proba = info["oof_true"], info["oof_proba"]
+        threshold = info["threshold"]
 
-    csv_path = out_dir / "subgroup_fairness.csv"
-    df_audit.to_csv(csv_path, index=False)
-    logger.info("Saved subgroup fairness audit to %s", csv_path)
-    return df_audit
-
-
-# ===========================================================================
-# Sensitivity analysis — 140/90 mmHg threshold
-# ===========================================================================
+    test_proba = model.predict_proba(tier_data["X_test"])[:, 1]
+    return model, {
+        "cv": metrics_with_ci(oof_true, oof_proba, threshold),
+        "test": metrics_with_ci(y_test, test_proba, threshold),
+        "test_proba": test_proba,
+        "test_true": np.asarray(y_test),
+    }
 
 
 def sensitivity_analysis_140_90(
@@ -540,227 +351,62 @@ def sensitivity_analysis_140_90(
     groups_train: np.ndarray,
     out_dir: Path,
 ) -> pd.DataFrame:
-    """Re-run Tier-3 LR and XGBoost models using the 140/90 outcome label.
-
-    Parameters
-    ----------
-    df_train:
-        Training partition (2017–2020).
-    df_test:
-        Test partition (2021–2023).
-    features_cfg:
-        Parsed ``config/features.yaml``.
-    groups_train:
-        SEQN array for the training partition (used in GroupKFold CV).
-    out_dir:
-        Directory where ``sensitivity_140_90.csv`` is saved.
-
-    Returns
-    -------
-    pd.DataFrame
-        Columns: ``model``, ``roc_auc``, ``pr_auc``, ``f1``, ``sensitivity``,
-        ``specificity``, ``brier``.
-    """
+    """Re-run Tier-3 LR and XGBoost with the 140/90 outcome label."""
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    y_train_140 = df_train["target_140_90"].values.astype(int)
-    y_test_140 = df_test["target_140_90"].values.astype(int)
-
+    y_train = df_train["target_140_90"].values.astype(int)
+    y_test = df_test["target_140_90"].values.astype(int)
     tier_data = prepare_tier(df_train, df_test, features_cfg, 3)
-    X_train = tier_data["X_train"]
-    X_test = tier_data["X_test"]
-    feature_names = tier_data["feature_names_out"]
 
-    random_state: int = int(features_cfg.get("random_state", 42))
-
-    # --- Logistic Regression Tier 3 ---
-    lr_model = train_logistic_tier(
-        X_train,
-        y_train_140,
-        feature_names,
-        tier=3,
-        random_state=random_state,
-    )
-    lr_metrics = evaluate_model(lr_model, X_test, y_test_140, threshold=0.5)
-    logger.info(
-        "Sensitivity 140/90 — LR-T3 test ROC-AUC: %.4f", lr_metrics["roc_auc"]
-    )
-
-    # --- XGBoost ---
-    xgb_model, xgb_info = train_xgboost(X_train, y_train_140, groups_train, features_cfg)
-    xgb_threshold = xgb_info["threshold"]
-    xgb_metrics = evaluate_model(xgb_model, X_test, y_test_140, xgb_threshold)
-    logger.info(
-        "Sensitivity 140/90 — XGB-T3 test ROC-AUC: %.4f", xgb_metrics["roc_auc"]
-    )
-
-    metric_cols = ["roc_auc", "pr_auc", "f1", "sensitivity", "specificity", "brier"]
     rows = []
-    for label, metrics in [("LR-T3", lr_metrics), ("XGB-T3", xgb_metrics)]:
-        row: dict[str, Any] = {"model": label}
-        for col in metric_cols:
-            row[col] = metrics.get(col, float("nan"))
-        rows.append(row)
+    for label, kind in (("LR-T3", "lr"), ("XGB-T3", "xgb")):
+        _, res = _fit_and_score(kind, tier_data, y_train, y_test, groups_train, features_cfg, 3)
+        rows.append({"model": label, **res["test"]})
 
-    df_sens = pd.DataFrame(rows, columns=["model"] + metric_cols)
-    csv_path = out_dir / "sensitivity_140_90.csv"
-    df_sens.to_csv(csv_path, index=False)
-    logger.info("Saved sensitivity-analysis results to %s", csv_path)
-    return df_sens
-
-
-# ---------------------------------------------------------------------------
-# Private helpers
-# ---------------------------------------------------------------------------
-
-
-def _specificity_from_arrays(y_true: np.ndarray, y_pred: np.ndarray) -> float:
-    """Return TN / (TN + FP), or NaN if the denominator is zero."""
-    cm = confusion_matrix(y_true, y_pred)
-    tn, fp = int(cm[0, 0]), int(cm[0, 1])
-    return tn / (tn + fp) if (tn + fp) > 0 else float("nan")
+    df = pd.DataFrame(rows).reindex(columns=["model", "threshold"] + METRICS + CI_COLS)
+    df.to_csv(out_dir / "sensitivity_140_90.csv", index=False)
+    logger.info("140/90 results:\n%s", df.round(3).to_string(index=False))
+    return df
 
 
 # ===========================================================================
-# __main__ — end-to-end evaluation pipeline
+# __main__
 # ===========================================================================
 
 if __name__ == "__main__":
-    # 1. Load configuration
-    config_path = PROJECT_ROOT / "config" / "features.yaml"
-    logger.info("Loading config from %s", config_path)
-    with config_path.open("r", encoding="utf-8") as fh:
+    with (PROJECT_ROOT / "config" / "features.yaml").open("r", encoding="utf-8") as fh:
         cfg: dict[str, Any] = yaml.safe_load(fh)
 
-    # 2. Load analytic cohort
-    cohort_path = PROJECT_ROOT / "data" / "processed" / "cohort_analytic.parquet"
-    logger.info("Loading cohort from %s", cohort_path)
-    df = pd.read_parquet(cohort_path)
-
-    # 3. Temporal split
+    df = pd.read_parquet(PROJECT_ROOT / "data" / "processed" / "cohort_analytic.parquet")
     df_train, df_test = temporal_split(df)
+    y_train = df_train["target_130_80"].values.astype(int)
+    y_test = df_test["target_130_80"].values.astype(int)
+    groups_train = df_train["SEQN"].values
 
-    # 4. Outcome and group vectors
-    y_train_130: np.ndarray = df_train["target_130_80"].values.astype(int)
-    y_test_130: np.ndarray = df_test["target_130_80"].values.astype(int)
-    groups_train: np.ndarray = df_train["SEQN"].values
-
-    # 5. Output directories
     tables_dir = PROJECT_ROOT / "outputs" / "tables"
     figures_dir = PROJECT_ROOT / "outputs" / "figures"
     tables_dir.mkdir(parents=True, exist_ok=True)
     figures_dir.mkdir(parents=True, exist_ok=True)
 
-    # 6. Train LR for each tier and collect metrics
     tier_results: dict[str, dict[str, Any]] = {}
-
-    for tier in [1, 2, 3]:
-        logger.info("--- LR Tier %d ---", tier)
+    for tier in (1, 2, 3):
         tier_data = prepare_tier(df_train, df_test, cfg, tier)
-
-        lr_model = train_logistic_tier(
-            tier_data["X_train"],
-            y_train_130,
-            tier_data["feature_names_out"],
-            tier=tier,
-            random_state=int(cfg.get("random_state", 42)),
+        _, tier_results[f"LR-T{tier}"] = _fit_and_score(
+            "lr", tier_data, y_train, y_test, groups_train, cfg, tier
         )
 
-        # Cross-validated metrics (OOF at threshold 0.5)
-        cv_res = cross_val_auc(lr_model, tier_data["X_train"], y_train_130, groups_train)
-        # Build a temporary constant-threshold model proxy for cv metrics via
-        # evaluate_model using OOF probas directly.
-        cv_metrics: dict[str, float] = {
-            "roc_auc": cv_res["roc_auc"],
-            "pr_auc": cv_res["pr_auc"],
-            # Threshold-dependent metrics on OOF predictions at 0.5
-            "f1": float(f1_score(cv_res["oof_true"], (cv_res["oof_proba"] >= 0.5).astype(int), zero_division=0)),
-            "sensitivity": float(recall_score(cv_res["oof_true"], (cv_res["oof_proba"] >= 0.5).astype(int), zero_division=0)),
-            "brier": float(brier_score_loss(cv_res["oof_true"], cv_res["oof_proba"])),
-            "specificity": _specificity_from_arrays(cv_res["oof_true"], (cv_res["oof_proba"] >= 0.5).astype(int)),
-        }
-
-        # Test metrics at threshold 0.5
-        test_metrics = evaluate_model(lr_model, tier_data["X_test"], y_test_130, threshold=0.5)
-        test_proba = lr_model.predict_proba(tier_data["X_test"])[:, 1]
-
-        label = f"LR-T{tier}"
-        tier_results[label] = {
-            "cv": cv_metrics,
-            "test": test_metrics,
-            "test_proba": test_proba,
-            "test_true": y_test_130,
-        }
-        logger.info(
-            "%s — CV ROC-AUC: %.4f  |  Test ROC-AUC: %.4f",
-            label,
-            cv_metrics["roc_auc"],
-            test_metrics["roc_auc"],
-        )
-
-    # 7. Train XGBoost on Tier 3
-    logger.info("--- XGBoost (Tier 3) ---")
-    tier3_data = prepare_tier(df_train, df_test, cfg, 3)
-    xgb_model, xgb_info = train_xgboost(
-        tier3_data["X_train"], y_train_130, groups_train, cfg
-    )
-    xgb_threshold: float = xgb_info["threshold"]
-
-    xgb_cv_metrics: dict[str, float] = {
-        "roc_auc": xgb_info["cv_roc_auc"],
-        "pr_auc": xgb_info["cv_pr_auc"],
-        "f1": float(f1_score(xgb_info["oof_true"], (xgb_info["oof_proba"] >= xgb_threshold).astype(int), zero_division=0)),
-        "sensitivity": float(recall_score(xgb_info["oof_true"], (xgb_info["oof_proba"] >= xgb_threshold).astype(int), zero_division=0)),
-        "brier": float(brier_score_loss(xgb_info["oof_true"], xgb_info["oof_proba"])),
-        "specificity": _specificity_from_arrays(xgb_info["oof_true"], (xgb_info["oof_proba"] >= xgb_threshold).astype(int)),
-    }
-
-    xgb_test_metrics = evaluate_model(
-        xgb_model, tier3_data["X_test"], y_test_130, xgb_threshold
-    )
-    xgb_test_proba = xgb_model.predict_proba(tier3_data["X_test"])[:, 1]
-
-    tier_results["XGB-T3"] = {
-        "cv": xgb_cv_metrics,
-        "test": xgb_test_metrics,
-        "test_proba": xgb_test_proba,
-        "test_true": y_test_130,
-    }
-    logger.info(
-        "XGB-T3 — CV ROC-AUC: %.4f  |  Test ROC-AUC: %.4f",
-        xgb_cv_metrics["roc_auc"],
-        xgb_test_metrics["roc_auc"],
+    tier3 = prepare_tier(df_train, df_test, cfg, 3)
+    xgb_model, tier_results["XGB-T3"] = _fit_and_score(
+        "xgb", tier3, y_train, y_test, groups_train, cfg, 3
     )
 
-    # 8. Feature-tier comparison table
     feature_tier_comparison(tier_results, tables_dir)
-
-    # 9. ROC / PR curves
+    auc_differences(tier_results, tables_dir)
     plot_roc_pr_curves(tier_results, figures_dir)
-
-    # 10. Calibration curves
     plot_calibration(tier_results, figures_dir)
-
-    # 11. SHAP analysis
-    shap_analysis(
-        xgb_model,
-        tier3_data["X_test"],
-        tier3_data["feature_names_out"],
-        cfg,
-        figures_dir,
-    )
-
-    # 12. Subgroup fairness audit
+    shap_analysis(xgb_model, tier3["X_test"], tier3["feature_names_out"], cfg, figures_dir)
     subgroup_fairness_audit(
-        xgb_model,
-        tier3_data["X_test"],
-        y_test_130,
-        df_test,
-        xgb_threshold,
-        tables_dir,
+        xgb_model, tier3["X_test"], y_test, df_test,
+        tier_results["XGB-T3"]["test"]["threshold"], tables_dir,
     )
-
-    # 13. Sensitivity analysis — 140/90 mmHg threshold
     sensitivity_analysis_140_90(df_train, df_test, cfg, groups_train, tables_dir)
-
     logger.info("Evaluation complete.")
