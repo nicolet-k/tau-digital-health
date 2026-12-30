@@ -150,6 +150,18 @@ def main():
     print(results.to_string(index=False))
     print(f"\nSaved to {out_path}")
 
+# Save per-participant test-set probabilities for combined ROC, PR, and calibration plots
+    preds_df = pd.DataFrame({
+        "y_test": y_test.values if hasattr(y_test, "values") else y_test,
+        "xgb_prob": test_xgb,
+        "tabpfn_prob": test_tabpfn,
+        "blend_prob": test_blend,
+        "stack_prob": test_stack,
+    })
+    preds_out = "outputs/tables/tabpfn_predictions.csv"
+    preds_df.to_csv(preds_out, index=False)
+    print(f"Saved test-set probabilities to {preds_out}")
+
 
 if __name__ == "__main__":
     main()
