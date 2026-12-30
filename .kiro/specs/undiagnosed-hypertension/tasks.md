@@ -115,11 +115,3 @@ This task list translates `requirements.md` and `design.md` into incremental, ve
   - [x] 10.3 Prepare final report, presentation slides, and AI-usage disclosure statement for submission.
   - *Maps to: Req 11.1–11.4*
 
----
-
-## Notes
-
-- All open design decisions (missingness strategy, survey weight variable, decision threshold rule, diabetes/HbA1c leakage check, cycle-specific feature handling) must be resolved in `config/features.yaml` before Phase 3 begins (Task 4.2).
-- Raw NHANES `.XPT` files must never be committed to Git; `data/` is in `.gitignore`.
-- Random seed `42` is fixed in `config/features.yaml` and must be passed explicitly to all model constructors and CV splitters.
-- The `pytest` suite (Task 9) is a hard gate: no final metrics or figures may be reported until all tests pass.
