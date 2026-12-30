@@ -159,7 +159,30 @@ Discrimination improved from ~0.69 to **0.73 ROC-AUC** under the stricter thresh
 
 ---
 
-## 9. Limitations & Conclusion
+## 9. Comparative Benchmark: XGB-T3 vs. TabPFN-T3 and Ensembles
+
+To evaluate whether a tabular foundation model improves out-of-sample discrimination and calibration over the baseline gradient-boosted tree pipeline (`XGB-T3`), we ran a controlled temporal benchmark using `src/tabpfn_benchmark.py`. All models were trained on the **2017–2020** cycle (`n=4,671`) using the 25 Tier 3 features and evaluated strictly on the held-out **2021–2023** test cycle (`n=3,628`). Classification thresholds were selected strictly via Youden's *J* on 5-fold stratified group out-of-fold (OOF) predictions to avoid test-set leakage.
+
+### 2021–2023 Test Set Results
+
+| Model | Threshold | ROC-AUC | PR-AUC | F1 | Sensitivity | Specificity | Brier |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **XGB-T3** | 0.327 | 0.6942 | 0.4752 | **0.5474** | **0.7428** | 0.5556 | 0.1951 |
+| **TabPFN-T3** | 0.337 | **0.7059** | **0.4871** | 0.5399 | 0.6918 | 0.6014 | **0.1926** |
+| **Blend (50% XGB + 50% TabPFN)** | 0.344 | 0.7029 | 0.4832 | 0.5418 | 0.6936 | 0.6035 | 0.1931 |
+| **Stacking (LR meta-learner)** | 0.336 | 0.7046 | 0.4851 | 0.5354 | 0.6576 | **0.6344** | 0.1937 |
+
+*Full numerical output is saved in `outputs/tables/tabpfn_comparison.csv`.*
+
+### Key Takeaways
+* **Probabilistic ranking and calibration:** `TabPFN-T3` achieved the highest **ROC-AUC** (`0.7059`, `+0.0117` over `XGB-T3`), highest **PR-AUC** (`0.4871`, `+0.0119`), and lowest **Brier score** (`0.1926` vs. `0.1951`).
+* **Threshold-specific screening trade-off:** At its Youden's *J* threshold (`0.327`), `XGB-T3` retained higher **sensitivity** (`0.7428` vs. `0.6918`) and the top **F1 score** (`0.5474`), catching more undiagnosed hypertension cases at the cost of lower specificity (`0.5556`).
+* **Ensembling:** Neither the 50/50 probability blend (`ROC-AUC 0.7029`) nor logistic regression stacking (`0.7046`) outperformed standalone `TabPFN-T3`, indicating largely correlated error profiles across the two model families. Stacking achieved the highest specificity (`0.6344`).
+* **Deployment note:** `TabPFN-T3` offers modest discrimination and calibration gains, whereas `XGB-T3` remains easier to deploy locally on CPU without GPU hardware or Prior Labs model-weight licensing.
+
+---
+
+## 10. Limitations & Conclusion
 
 1. **Missing features:** `LBXGLU` (fasting glucose) and `LBXTR` (triglycerides) were absent from the analytic cohort and skipped.
 2. **Temporal distribution shift:** Performance declined slightly on the held-out future NHANES cycle, illustrating why temporal validation is essential.
