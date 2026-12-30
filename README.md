@@ -20,7 +20,8 @@ tau-digital-health/
 │   ├── eda.py                 # Missingness summary and Table 1
 │   ├── preprocess.py          # Temporal split and leakage audit
 │   ├── models.py              # Train LR (tiers 1–3) and XGBoost
-│   └── evaluate.py            # Metrics, plots, SHAP, fairness audit
+│   ├── evaluate.py            # Metrics, plots, SHAP, fairness audit
+│   └── tabpfn_benchmark.py    # TabPFN-T3 & ensemble benchmark vs XGB-T3
 ├── tests/
 ├── outputs/
 │   ├── tables/
@@ -99,6 +100,7 @@ After a full pipeline run:
 - `auc_differences.csv`
 - `subgroup_fairness.csv`
 - `sensitivity_140_90.csv`
+- `tabpfn_comparison.csv`
 
 **`outputs/figures/`**
 - `roc_curves.png`, `pr_curves.png`, `calibration_curves.png`
@@ -107,6 +109,19 @@ After a full pipeline run:
 ## Reproducibility
 
 Random seed 42 is set in `config/features.yaml` and passed to all models and cross-validation splitters.
+
+### TabPFN Comparative Benchmark
+
+As part of the core evaluation pipeline, we benchmark the baseline `XGB-T3` model against the `TabPFN-T3` foundation model and ensemble methods (`50/50 Blend` and `Logistic Regression Stacking`). This generates `outputs/tables/tabpfn_comparison.csv`:
+
+1. Ensure the analytic cohort has been generated (`data/processed/cohort_analytic.parquet`).
+2. Accept the **TabPFN-3.5** non-commercial license and generate an API key at [ux.priorlabs.ai](https://ux.priorlabs.ai).
+3. Export your token and run the benchmark (GPU runtime recommended, e.g., Google Colab T4):
+
+```bash
+export TABPFN_TOKEN="<your-prior-labs-api-key>"
+python src/tabpfn_benchmark.py 
+```
 
 ## Important notes
 
